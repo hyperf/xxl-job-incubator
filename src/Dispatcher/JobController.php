@@ -47,48 +47,17 @@ class JobController extends BaseController
         try {
             $logRequest = LogRequest::create($this->input());
             if ($logRequest->getLogId() <= 0 || $logRequest->getLogDateTime() <= 0) {
-                // admin 缺省或显式 null 的参数不应触发未初始化属性错误，按空日志完成本次查看
-                return $this->response([
-                    'code' => 200,
-                    'msg' => null,
-                    'data' => [
-                        'fromLineNum' => $logRequest->getFromLineNum(),
-                        'toLineNum' => 0,
-                        'logContent' => '',
-                        'isEnd' => true,
-                    ],
-                ]);
+                // admin 缺省或显式 null 的参数按空日志完成本次查看
+                return $this->responseLog(200, null, $logRequest->getFromLineNum(), 0);
             }
 
             $logContent = $this->jobExecutorLogger->retrieveLog($logRequest->getLogId(), $logRequest->getLogDateTime(), $logRequest->getFromLineNum(), -1);
-
             if ($logContent->getEndLine() <= 0) {
-                $data = [
-                    'code' => 500,
-                    'msg' => 'Failed to read the log, the file does not exists',
-                    'data' => [
-                        'fromLineNum' => $logRequest->getFromLineNum(),
-                        'toLineNum' => $logContent->getEndLine(),
-                        'logContent' => '',
-                        'isEnd' => true,
-                    ],
-                ];
-                return $this->response($data);
+                return $this->responseLog(500, 'Failed to read the log, the file does not exists', $logRequest->getFromLineNum(), $logContent->getEndLine());
             }
 
-            $data = [
-                'code' => 200,
-                'msg' => null,
-                'data' => [
-                    'fromLineNum' => $logRequest->getFromLineNum(),
-                    'toLineNum' => $logContent->getEndLine(),
-                    'logContent' => $logContent->getContent(),
-                    // The XXL-JOB Server will not rolling load the log content even isEnd returns false, so make sure all log content has been retrieved.
-                    'isEnd' => true,
-                ],
-            ];
-
-            return $this->response($data);
+            // The XXL-JOB Server will not rolling load the log content even isEnd returns false, so make sure all log content has been retrieved.
+            return $this->responseLog(200, null, $logRequest->getFromLineNum(), $logContent->getEndLine(), $logContent->getContent());
         } catch (Throwable $throwable) {
             $this->stdoutLogger->error((string) $throwable);
             return $this->responseFail($throwable->getMessage());
@@ -103,9 +72,8 @@ class JobController extends BaseController
     public function idleBeat(): ResponseInterface
     {
         try {
-            $jobId = $this->parseJobId($this->input()['jobId'] ?? 0);
-            $isRun = $this->jobService->isRun($jobId);
-            if ($isRun) {
+            $jobId = (int) ($this->input()['jobId'] ?? 0);
+            if ($this->jobService->isRun($jobId)) {
                 return $this->responseFail('job thread is running or has trigger queue.');
             }
             return $this->responseSuccess();
@@ -117,7 +85,7 @@ class JobController extends BaseController
 
     public function kill(): ResponseInterface
     {
-        $jobId = $this->parseJobId($this->input()['jobId'] ?? 0);
+        $jobId = (int) ($this->input()['jobId'] ?? 0);
         if ($jobId <= 0) {
             return $this->responseFail('The jobId must be a positive integer.');
         }
@@ -131,11 +99,23 @@ class JobController extends BaseController
         }
     }
 
-    protected function parseJobId(mixed $value): int
-    {
-        if (is_int($value) || (is_string($value) && ctype_digit($value))) {
-            return (int) $value;
-        }
-        return 0;
+    protected function responseLog(
+        int $code,
+        ?string $message,
+        int $fromLineNum,
+        int $toLineNum,
+        string $logContent = '',
+        bool $isEnd = true,
+    ): ResponseInterface {
+        return $this->response([
+            'code' => $code,
+            'msg' => $message,
+            'data' => [
+                'fromLineNum' => $fromLineNum,
+                'toLineNum' => $toLineNum,
+                'logContent' => $logContent,
+                'isEnd' => $isEnd,
+            ],
+        ]);
     }
 }
