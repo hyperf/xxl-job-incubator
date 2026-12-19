@@ -14,9 +14,11 @@ namespace HyperfTest\XxlJob;
 
 use Composer\Autoload\ClassLoader;
 use FilesystemIterator;
+use GuzzleHttp\Psr7\Response;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Service\Executor\JobExecutorCoroutine;
@@ -73,7 +75,7 @@ class CallbackDeduplicationTest extends TestCase
 
     public function testCallbackIsDeduplicatedAcrossApiInstances(): void
     {
-        $response = m::mock(ResponseInterface::class);
+        $response = new Response(200, [], '{"code":200}');
         $first = m::mock(ApiRequest::class, [$this->config])->makePartial();
         $first->shouldReceive('request')->once()->andReturn($response);
         $second = m::mock(ApiRequest::class, [$this->config])->makePartial();
@@ -85,7 +87,7 @@ class CallbackDeduplicationTest extends TestCase
 
     public function testFailedCallbackCanBeRetried(): void
     {
-        $response = m::mock(ResponseInterface::class);
+        $response = new Response(200, [], '{"code":200}');
         $attempts = 0;
         $api = m::mock(ApiRequest::class, [$this->config])->makePartial();
         $api->shouldReceive('request')->twice()->andReturnUsing(static function () use (&$attempts, $response) {
@@ -107,10 +109,47 @@ class CallbackDeduplicationTest extends TestCase
         self::assertSame(2, $attempts);
     }
 
+    public function testBusinessErrorResponseDoesNotMarkCallbackDone(): void
+    {
+        $success = new Response(200, [], '{"code":200}');
+        $attempts = 0;
+        $api = m::mock(ApiRequest::class, [$this->config])->makePartial();
+        $api->shouldReceive('request')->twice()->andReturnUsing(static function () use (&$attempts, $success) {
+            ++$attempts;
+            if ($attempts === 1) {
+                return new Response(200, [], '{"code":500,"msg":"db error"}');
+            }
+            return $success;
+        });
+
+        try {
+            $api->callback(101, 123456, 200);
+            self::fail('Expected business error callback to throw.');
+        } catch (XxlJobException $exception) {
+            self::assertStringContainsString('code 500', $exception->getMessage());
+        }
+        self::assertSame($success, $api->callback(101, 123456, 200));
+        self::assertNull($api->callback(101, 123456, 200));
+        self::assertSame(2, $attempts);
+    }
+
+    public function testCallbackGuardWorksWithoutTrailingSlashInLogFileDir(): void
+    {
+        $config = new Config();
+        $config->setLogFileDir($this->directory . '/logs_no_slash');
+        $response = new Response(200, [], '{"code":200}');
+        $api = m::mock(ApiRequest::class, [$config])->makePartial();
+        $api->shouldReceive('request')->once()->andReturn($response);
+
+        self::assertSame($response, $api->callback(102, 123456, 200));
+        self::assertFileExists($this->directory . '/logs_no_slash/logId_102.callback');
+        self::assertNull($api->callback(102, 123456, 200));
+    }
+
     public function testBatchFailureBlocksLateSuccessCallback(): void
     {
         $api = m::mock(ApiRequest::class, [$this->config])->makePartial();
-        $api->shouldReceive('request')->once()->andReturn(m::mock(ResponseInterface::class));
+        $api->shouldReceive('request')->once()->andReturn(new Response(200, [], '{"code":200}'));
 
         $api->multipleCallback([
             ['logId' => 100, 'logDateTime' => 123456],
@@ -128,7 +167,7 @@ class CallbackDeduplicationTest extends TestCase
             ->with('POST', '/api/callback', m::on(static function (array $options): bool {
                 return $options['json']['callbackList'][0]['handleMsg'] === 'scheduling center kill job. [job running, killed]';
             }))
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
         $executor = new JobExecutorCoroutine(
             $this->createContainer(),
             m::mock(StdoutLoggerInterface::class)->shouldIgnoreMissing(),

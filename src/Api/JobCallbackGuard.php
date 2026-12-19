@@ -83,7 +83,7 @@ class JobCallbackGuard
 
     protected function acquire(string $directory, int $logId)
     {
-        $path = $directory . sprintf('logId_%s.callback', $logId);
+        $path = rtrim($directory, '/\\') . DIRECTORY_SEPARATOR . sprintf('logId_%s.callback', $logId);
         $handle = @fopen($path, 'c+');
         if ($handle === false) {
             throw new XxlJobException(sprintf('Failed to open XXL-JOB callback guard: %s.', $path));

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace HyperfTest\XxlJob;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\RequestOptions;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Exception\XxlJobException;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -83,7 +85,7 @@ class ApiRequestTest extends TestCase
                     && ! isset($item['executeResult']);
             }))
             ->once()
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
 
         $apiRequest->callback(999, 20240101120000, 500, 'Something went wrong');
         $this->addToAssertionCount(1);
@@ -102,7 +104,7 @@ class ApiRequestTest extends TestCase
                 return $body['callbackList'][0]['handleCode'] === 200;
             }))
             ->once()
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
 
         $apiRequest->callback(1, 20240101000000);
         $this->addToAssertionCount(1);
@@ -134,7 +136,7 @@ class ApiRequestTest extends TestCase
                     && $body['callbackList'][1]['logDateTime'] === 200;
             }))
             ->once()
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
 
         $apiRequest->multipleCallback([
             ['logId' => 1, 'logDateTime' => 100],
@@ -197,5 +199,18 @@ class ApiRequestTest extends TestCase
 
         $result = $apiRequest->request('POST', '/api/test');
         $this->assertSame($response, $result);
+    }
+
+    public function testCallbackRejectsBusinessErrorCode(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->andReturn(new Response(200, [], '{"code":502,"msg":"rate limit"}'));
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('code 502');
+        $apiRequest->callback(1, 20240101000000, 200);
     }
 }
