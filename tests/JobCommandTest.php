@@ -39,14 +39,15 @@ class JobCommandTest extends TestCase
 
     public function testJobIdRejectsDifferentLogId(): void
     {
-        $handler = m::mock(BeanCommandHandler::class);
-        $handler->shouldNotReceive('handle');
         $process = m::mock(JobExecutorProcess::class);
         $process->shouldReceive('getJobFileInfo')->once()->with(1)->andReturn([
             'logId' => 200,
             'runRequest' => RunRequest::create(['jobId' => 1, 'logId' => 200]),
         ]);
-        $command = $this->createCommand($handler, $process, 100);
+        $container = m::mock(Container::class);
+        $container->shouldReceive('get')->once()->with(JobExecutorProcess::class)->andReturn($process);
+        $container->shouldNotReceive('get')->with(BeanCommandHandler::class);
+        $command = $this->createCommand($container, 100);
 
         $this->expectException(XxlJobException::class);
         $this->expectExceptionMessage('belongs to another logId');
@@ -63,7 +64,10 @@ class JobCommandTest extends TestCase
             'logId' => 100,
             'runRequest' => $request,
         ]);
-        $command = $this->createCommand($handler, $process, 100);
+        $container = m::mock(Container::class);
+        $container->shouldReceive('get')->once()->with(JobExecutorProcess::class)->andReturn($process);
+        $container->shouldReceive('get')->once()->with(BeanCommandHandler::class)->andReturn($handler);
+        $command = $this->createCommand($container, 100);
 
         $command->handle();
         $this->addToAssertionCount(1);
@@ -71,24 +75,19 @@ class JobCommandTest extends TestCase
 
     public function testJobIdRequiresPositiveLogId(): void
     {
-        $handler = m::mock(BeanCommandHandler::class);
-        $handler->shouldNotReceive('handle');
-        $process = m::mock(JobExecutorProcess::class);
-        $process->shouldNotReceive('getJobFileInfo');
-        $command = $this->createCommand($handler, $process, 0);
+        $container = m::mock(Container::class);
+        $container->shouldNotReceive('get');
+        $command = $this->createCommand($container, 0);
 
         $this->expectException(XxlJobException::class);
         $this->expectExceptionMessage('logId is required');
         $command->handle();
     }
 
-    public function testDirectHandlerRedefinesLoggerAndResolvesFreshHandler(): void
+    public function testDirectHandlerRedefinesLoggerAndResolvesLazily(): void
     {
-        $staleHandler = m::mock(BeanCommandHandler::class);
-        $staleHandler->shouldNotReceive('handle');
-        $freshProcess = m::mock(JobExecutorProcess::class);
-        $freshHandler = m::mock(BeanCommandHandler::class);
-        $freshHandler->shouldReceive('handle')
+        $handler = m::mock(BeanCommandHandler::class);
+        $handler->shouldReceive('handle')
             ->once()
             ->with(m::on(static fn (RunRequest $request): bool => $request->getExecutorHandler() === 'demoHandler'
                 && $request->getExecutorParams() === 'p=1'
@@ -97,17 +96,23 @@ class JobCommandTest extends TestCase
         $container = m::mock(Container::class);
         $container->shouldReceive('define')
             ->once()
-            ->with(JobExecutorLoggerInterface::class, JobExecutorStdoutLogger::class);
-        $container->shouldReceive('make')
+            ->with(JobExecutorLoggerInterface::class, JobExecutorStdoutLogger::class)
+            ->ordered();
+        $container->shouldReceive('unbind')
             ->once()
             ->with(JobExecutorProcess::class)
-            ->andReturn($freshProcess);
-        $container->shouldReceive('make')
+            ->ordered();
+        $container->shouldReceive('unbind')
             ->once()
-            ->with(BeanCommandHandler::class, ['jobExecutorProcess' => $freshProcess])
-            ->andReturn($freshHandler);
+            ->with(BeanCommandHandler::class)
+            ->ordered();
+        $container->shouldReceive('get')
+            ->once()
+            ->with(BeanCommandHandler::class)
+            ->andReturn($handler)
+            ->ordered();
 
-        $command = new JobCommand($staleHandler, m::mock(JobExecutorProcess::class), $container);
+        $command = new JobCommand($container);
         $input = m::mock(InputInterface::class);
         $input->shouldReceive('getOptions')->once()->andReturn([
             'jobId' => null,
@@ -124,9 +129,9 @@ class JobCommandTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
-    private function createCommand(BeanCommandHandler $handler, JobExecutorProcess $process, int $logId): JobCommand
+    private function createCommand(Container $container, int $logId): JobCommand
     {
-        $command = new JobCommand($handler, $process, m::mock(Container::class));
+        $command = new JobCommand($container);
         $input = m::mock(InputInterface::class);
         $input->shouldReceive('getOptions')->once()->andReturn([
             'jobId' => 1,

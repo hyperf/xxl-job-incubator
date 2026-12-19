@@ -28,11 +28,8 @@ class JobCommand extends HyperfCommand
 {
     public const COMMAND_NAME = 'execute:xxl-job';
 
-    public function __construct(
-        protected BeanCommandHandler $handler,
-        protected JobExecutorProcess $jobExecutorProcess,
-        protected Container $container,
-    ) {
+    public function __construct(protected Container $container)
+    {
         parent::__construct(self::COMMAND_NAME);
     }
 
@@ -60,14 +57,17 @@ class JobCommand extends HyperfCommand
             if ($logId <= 0) {
                 throw new XxlJobException('logId is required when using jobId, or use --handler for direct call');
             }
-            $infoArr = $this->jobExecutorProcess->getJobFileInfo($jobId);
+            $infoArr = $this->container->get(JobExecutorProcess::class)->getJobFileInfo($jobId);
             if (empty($infoArr) || ($infoArr['logId'] ?? null) !== $logId) {
                 // 旧子进程绝不能读取并执行同 jobId 的新一代请求
                 throw new XxlJobException(sprintf('Run info for JobId:%s LogId:%s is missing or belongs to another logId.', $jobId, $logId));
             }
-            $this->handler->handle($infoArr['runRequest']);
+            $this->container->get(BeanCommandHandler::class)->handle($infoArr['runRequest']);
         } else {
             $this->container->define(JobExecutorLoggerInterface::class, JobExecutorStdoutLogger::class);
+            // 防御其他命令或监听器在 CLI 启动期已提前解析过执行器与处理器
+            $this->container->unbind(JobExecutorProcess::class);
+            $this->container->unbind(BeanCommandHandler::class);
             $runRequestArr = [
                 'executorHandler' => $data['handler'],
                 'jobId' => 0,
@@ -77,16 +77,7 @@ class JobCommand extends HyperfCommand
                 'executorBlockStrategy' => 'SERIAL_EXECUTION',
             ];
             $runRequest = RunRequest::create($runRequestArr);
-            $this->resolveDirectHandler()->handle($runRequest);
+            $this->container->get(BeanCommandHandler::class)->handle($runRequest);
         }
-    }
-
-    protected function resolveDirectHandler(): BeanCommandHandler
-    {
-        // 重新基于最新容器绑定构造执行器，避免沿用 JobCommand 构造时已注入的 FileLogger
-        $executorProcess = $this->container->make(JobExecutorProcess::class);
-        return $this->container->make(BeanCommandHandler::class, [
-            'jobExecutorProcess' => $executorProcess,
-        ]);
     }
 }
