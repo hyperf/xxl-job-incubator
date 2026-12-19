@@ -154,4 +154,16 @@ class RunRequestTest extends TestCase
         $this->assertArrayHasKey('jobId', $json);
         $this->assertArrayHasKey('logId', $json);
     }
+
+    public function testCreateIgnoresInternalUnderscoreProperties(): void
+    {
+        $req = RunRequest::create([
+            'jobId' => 7,
+            '_extension' => ['killCallback' => true, 'cid' => 123],
+        ]);
+
+        self::assertSame(7, $req->getJobId());
+        self::assertNull($req->getExtension('killCallback'));
+        self::assertNull($req->getExtension('cid'));
+    }
 }

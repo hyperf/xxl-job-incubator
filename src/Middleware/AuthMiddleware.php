@@ -64,7 +64,13 @@ class AuthMiddleware implements MiddlewareInterface
             return $this->deny(401, 'Invalid App Name');
         }
 
-        JobContext::setJobLogId($request->getParsedBody()['logId'] ?? null);
+        $body = $request->getParsedBody();
+        $rawLogId = is_array($body) ? ($body['logId'] ?? null) : null;
+        $logId = null;
+        if (is_int($rawLogId) || (is_string($rawLogId) && ctype_digit($rawLogId))) {
+            $logId = (int) $rawLogId;
+        }
+        JobContext::setJobLogId($logId);
 
         return $handler->handle($request);
     }

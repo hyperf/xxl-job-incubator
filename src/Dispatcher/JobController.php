@@ -103,7 +103,7 @@ class JobController extends BaseController
     public function idleBeat(): ResponseInterface
     {
         try {
-            $jobId = $this->input()['jobId'] ?? 0;
+            $jobId = $this->parseJobId($this->input()['jobId'] ?? 0);
             $isRun = $this->jobService->isRun($jobId);
             if ($isRun) {
                 return $this->responseFail('job thread is running or has trigger queue.');
@@ -117,7 +117,10 @@ class JobController extends BaseController
 
     public function kill(): ResponseInterface
     {
-        $jobId = $this->input()['jobId'] ?? 0;
+        $jobId = $this->parseJobId($this->input()['jobId'] ?? 0);
+        if ($jobId <= 0) {
+            return $this->responseFail('The jobId must be a positive integer.');
+        }
         try {
             $this->jobService->send(killJobId: $jobId);
             $this->stdoutLogger->info("XXL-JOB, kill the jobId:{$jobId} successfully");
@@ -126,5 +129,13 @@ class JobController extends BaseController
             $this->stdoutLogger->error($throwable);
             return $this->responseFail($throwable->getMessage());
         }
+    }
+
+    protected function parseJobId(mixed $value): int
+    {
+        if (is_int($value) || (is_string($value) && ctype_digit($value))) {
+            return (int) $value;
+        }
+        return 0;
     }
 }
