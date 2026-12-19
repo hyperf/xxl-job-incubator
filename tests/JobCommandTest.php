@@ -17,6 +17,8 @@ use Hyperf\Di\Container;
 use Hyperf\XxlJob\Command\JobCommand;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Glue\Handlers\BeanCommandHandler;
+use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
+use Hyperf\XxlJob\Logger\JobExecutorStdoutLogger;
 use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
 use Mockery as m;
@@ -62,6 +64,61 @@ class JobCommandTest extends TestCase
             'runRequest' => $request,
         ]);
         $command = $this->createCommand($handler, $process, 100);
+
+        $command->handle();
+        $this->addToAssertionCount(1);
+    }
+
+    public function testJobIdRequiresPositiveLogId(): void
+    {
+        $handler = m::mock(BeanCommandHandler::class);
+        $handler->shouldNotReceive('handle');
+        $process = m::mock(JobExecutorProcess::class);
+        $process->shouldNotReceive('getJobFileInfo');
+        $command = $this->createCommand($handler, $process, 0);
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('logId is required');
+        $command->handle();
+    }
+
+    public function testDirectHandlerRedefinesLoggerAndResolvesFreshHandler(): void
+    {
+        $staleHandler = m::mock(BeanCommandHandler::class);
+        $staleHandler->shouldNotReceive('handle');
+        $freshProcess = m::mock(JobExecutorProcess::class);
+        $freshHandler = m::mock(BeanCommandHandler::class);
+        $freshHandler->shouldReceive('handle')
+            ->once()
+            ->with(m::on(static fn (RunRequest $request): bool => $request->getExecutorHandler() === 'demoHandler'
+                && $request->getExecutorParams() === 'p=1'
+                && $request->getJobId() === 0));
+
+        $container = m::mock(Container::class);
+        $container->shouldReceive('define')
+            ->once()
+            ->with(JobExecutorLoggerInterface::class, JobExecutorStdoutLogger::class);
+        $container->shouldReceive('make')
+            ->once()
+            ->with(JobExecutorProcess::class)
+            ->andReturn($freshProcess);
+        $container->shouldReceive('make')
+            ->once()
+            ->with(BeanCommandHandler::class, ['jobExecutorProcess' => $freshProcess])
+            ->andReturn($freshHandler);
+
+        $command = new JobCommand($staleHandler, m::mock(JobExecutorProcess::class), $container);
+        $input = m::mock(InputInterface::class);
+        $input->shouldReceive('getOptions')->once()->andReturn([
+            'jobId' => null,
+            'logId' => null,
+            'handler' => 'demoHandler',
+            'params' => 'p=1',
+        ]);
+        $ref = new ReflectionClass(HyperfCommand::class);
+        $property = $ref->getProperty('input');
+        $property->setAccessible(true);
+        $property->setValue($command, $input);
 
         $command->handle();
         $this->addToAssertionCount(1);

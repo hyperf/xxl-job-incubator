@@ -57,13 +57,16 @@ class JobCommand extends HyperfCommand
         if (! empty($data['jobId'])) {
             $jobId = intval($data['jobId']);
             $logId = intval($data['logId'] ?? 0);
+            if ($logId <= 0) {
+                throw new XxlJobException('logId is required when using jobId, or use --handler for direct call');
+            }
             $infoArr = $this->jobExecutorProcess->getJobFileInfo($jobId);
             if (empty($infoArr) || ($infoArr['logId'] ?? null) !== $logId) {
                 // 旧子进程绝不能读取并执行同 jobId 的新一代请求
                 throw new XxlJobException(sprintf('Run info for JobId:%s LogId:%s is missing or belongs to another logId.', $jobId, $logId));
             }
             $this->handler->handle($infoArr['runRequest']);
-        } elseif (! empty($data['handler'])) {
+        } else {
             $this->container->define(JobExecutorLoggerInterface::class, JobExecutorStdoutLogger::class);
             $runRequestArr = [
                 'executorHandler' => $data['handler'],
@@ -74,9 +77,16 @@ class JobCommand extends HyperfCommand
                 'executorBlockStrategy' => 'SERIAL_EXECUTION',
             ];
             $runRequest = RunRequest::create($runRequestArr);
-            $this->handler->handle($runRequest);
-        } else {
-            throw new XxlJobException('logId is required when using jobId, or use --handler for direct call');
+            $this->resolveDirectHandler()->handle($runRequest);
         }
+    }
+
+    protected function resolveDirectHandler(): BeanCommandHandler
+    {
+        // 重新基于最新容器绑定构造执行器，避免沿用 JobCommand 构造时已注入的 FileLogger
+        $executorProcess = $this->container->make(JobExecutorProcess::class);
+        return $this->container->make(BeanCommandHandler::class, [
+            'jobExecutorProcess' => $executorProcess,
+        ]);
     }
 }
