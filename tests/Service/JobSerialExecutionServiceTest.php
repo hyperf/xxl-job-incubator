@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace HyperfTest\XxlJob\Service;
 
+use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Engine\Channel;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
@@ -27,6 +28,7 @@ use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use ReflectionClass;
+use RuntimeException;
 use Swoole\Coroutine;
 
 /**
@@ -478,6 +480,75 @@ class JobSerialExecutionServiceTest extends TestCase
         $channels = $ref->getProperty('channels');
         $channels->setAccessible(true);
         self::assertTrue($channels->getValue($service)[1]->isEmpty());
+    }
+
+    public function testDrainSerialQueueToleratesCallbackFailure(): void
+    {
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once()->with(m::pattern('/failed to callback drained serial queue/'));
+        $this->container->shouldReceive('has')->with(StdoutLoggerInterface::class)->once()->andReturnTrue();
+        $this->container->shouldReceive('get')->with(StdoutLoggerInterface::class)->once()->andReturn($logger);
+
+        $service = $this->createRealService();
+        $this->injectChannel($service, '1', $this->createChannelWithRequests([
+            $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101),
+        ]));
+        $this->apiRequest->shouldReceive('multipleCallback')
+            ->once()
+            ->andThrow(new RuntimeException('admin timeout'));
+
+        $ref = new ReflectionClass(JobSerialExecutionService::class);
+        $method = $ref->getMethod('drainSerialQueue');
+        $method->setAccessible(true);
+        $method->invoke($service, 1, 'block strategy effect：Cover Early [job running, killed]');
+
+        $channels = $ref->getProperty('channels');
+        $channels->setAccessible(true);
+        self::assertTrue($channels->getValue($service)[1]->isEmpty());
+    }
+
+    public function testCoverEarlyLoopCallbacksFailureOnUnexpectedException(): void
+    {
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once()->with(m::pattern('/cover early failed: kill exploded/'));
+        $this->container->shouldReceive('has')->with(StdoutLoggerInterface::class)->once()->andReturnTrue();
+        $this->container->shouldReceive('get')->with(StdoutLoggerInterface::class)->once()->andReturn($logger);
+
+        JobRunContent::setJobId(1, $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100));
+        $newRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201);
+
+        $service = m::mock(JobSerialExecutionService::class, [
+            $this->container,
+            $this->glueHandlerManager,
+            $this->jobHandlerManager,
+            $this->apiRequest,
+            $this->config,
+        ])->makePartial();
+        $service->shouldAllowMockingProtectedMethods();
+        $service->shouldReceive('kill')->once()->andThrow(new RuntimeException('kill exploded'));
+        $service->shouldReceive('callback')
+            ->once()
+            ->with($newRequest, 500, m::pattern('/cover early failed: kill exploded/'));
+        $service->shouldNotReceive('pushJob');
+
+        $channel = new Channel(10);
+        $this->injectChannel($service, 'coverEarlyJob_1', $channel);
+        $channel->push($newRequest);
+
+        $ref = new ReflectionClass(JobSerialExecutionService::class);
+        $loop = $ref->getMethod('coverEarlyJobLoop');
+        $loop->setAccessible(true);
+        try {
+            $loop->invoke($service, 'coverEarlyJob_1');
+            Coroutine::sleep(0.05);
+            $this->addToAssertionCount(1);
+        } finally {
+            $channel->close();
+            $remove = $ref->getMethod('removeCoverEarlyJob');
+            $remove->setAccessible(true);
+            $remove->invoke($service, 'coverEarlyJob_1', $channel);
+            Coroutine::sleep(0.05);
+        }
     }
 
     public function testFailPendingJobsKillsRunningTask(): void

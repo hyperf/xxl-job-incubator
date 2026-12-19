@@ -168,7 +168,7 @@ class JobSerialExecutionService extends BaseService
                         $this->processing[$runRequest->getLogId()] = $runRequest;
                         Coroutine::create(function () use ($runRequest) {
                             try {
-                                $this->callback($runRequest, 500, 'block strategy effect：Cover Early [job running, killed]');
+                                $this->callbackSafely($runRequest, 500, 'block strategy effect：Cover Early [job running, killed]');
                             } finally {
                                 unset($this->processing[$runRequest->getLogId()]);
                             }
@@ -220,6 +220,16 @@ class JobSerialExecutionService extends BaseService
                             continue;
                         }
                         $this->pushJob($jobId, $runRequest);
+                    } catch (Throwable $throwable) {
+                        $message = sprintf(
+                            'XXL-JOB JobId:%s LogId:%s cover early failed: %s',
+                            $runRequest->getJobId(),
+                            $runRequest->getLogId(),
+                            $throwable->getMessage()
+                        );
+                        $this->logError($message);
+                        // 异常必须就地消化并补发 500，避免当前请求丢回调或异常逃出协程根打崩 dispatcher
+                        $this->callbackSafely($runRequest, 500, $message);
                     } finally {
                         unset($this->processing[$runRequest->getLogId()]);
                     }
@@ -361,8 +371,30 @@ class JobSerialExecutionService extends BaseService
             ];
         }
         if ($data !== []) {
-            $this->apiRequest->multipleCallback($data, 500, $message);
+            try {
+                $this->apiRequest->multipleCallback($data, 500, $message);
+            } catch (Throwable $throwable) {
+                // 清空旧串行队列时的回调失败不能阻断后续 kill 旧任务或投递新任务
+                $this->logError(sprintf('XXL-JOB JobId:%s failed to callback drained serial queue: %s', $jobId, $throwable->getMessage()));
+            }
         }
+    }
+
+    protected function callbackSafely(RunRequest $runRequest, int $handleCode, string $message): void
+    {
+        try {
+            $this->callback($runRequest, $handleCode, $message);
+        } catch (Throwable $throwable) {
+            $this->logError((string) $throwable);
+        }
+    }
+
+    protected function logError(string $message): void
+    {
+        $logger = $this->container->has(StdoutLoggerInterface::class)
+            ? $this->container->get(StdoutLoggerInterface::class)
+            : null;
+        $logger?->error($message);
     }
 
     /**
