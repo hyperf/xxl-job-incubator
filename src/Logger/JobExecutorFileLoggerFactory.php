@@ -23,7 +23,7 @@ class JobExecutorFileLoggerFactory
         $config = $container->get(ConfigInterface::class);
         $xxlConfig = $container->get(Config::class);
         $instance = new JobExecutorFileLogger($config, null);
-        $instance->init($xxlConfig->getLogFileDir());
+        $instance->init($xxlConfig->getNormalizedLogFileDir());
         return $instance;
     }
 }

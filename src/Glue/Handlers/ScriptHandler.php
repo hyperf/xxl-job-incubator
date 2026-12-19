@@ -15,6 +15,7 @@ namespace Hyperf\XxlJob\Glue\Handlers;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Glue\GlueEnum;
 use Hyperf\XxlJob\Requests\RunRequest;
+use Hyperf\XxlJob\Support\AtomicFile;
 use Symfony\Component\Process\Process;
 use Throwable;
 
@@ -22,12 +23,10 @@ class ScriptHandler extends AbstractGlueHandler
 {
     public function handle(RunRequest $request)
     {
-        if (! is_dir($this->getScriptDir())) {
-            mkdir($this->getScriptDir(), 0755, true);
-        }
         if (! GlueEnum::isScript($request->getGlueType())) {
             return;
         }
+        AtomicFile::ensureDirectory($this->getScriptDir(), 'XXL-JOB script directory');
         $this->jobExecutorCoroutine->executeCoroutine($request, function (RunRequest $request) {
             $filePath = $this->generateFilePath($request->getJobId(), $request->getGlueUpdatetime(), $request->getGlueType());
             if (! is_file($filePath)) {
@@ -49,23 +48,7 @@ class ScriptHandler extends AbstractGlueHandler
 
     protected function writeScriptAtomically(string $filePath, string $content): void
     {
-        $directory = dirname($filePath);
-        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB script directory: %s.', $directory));
-        }
-        $temporary = tempnam($directory, '.glue_');
-        if ($temporary === false) {
-            throw new XxlJobException(sprintf('Failed to create temporary script file in %s.', $directory));
-        }
-        try {
-            if (file_put_contents($temporary, $content) !== strlen($content) || ! @rename($temporary, $filePath)) {
-                throw new XxlJobException(sprintf('Failed to publish XXL-JOB script file: %s.', $filePath));
-            }
-        } finally {
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
-        }
+        AtomicFile::write($filePath, $content, '.glue_', 'XXL-JOB script file');
     }
 
     protected function executeCmd(string $filePath, RunRequest $request): void

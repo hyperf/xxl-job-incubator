@@ -14,7 +14,7 @@ namespace Hyperf\XxlJob;
 
 use Hyperf\Contract\ConfigInterface;
 use Hyperf\Contract\StdoutLoggerInterface;
-use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Support\AtomicFile;
 use InvalidArgumentException;
 use Psr\Container\ContainerInterface;
 use Symfony\Component\Process\PhpExecutableFinder;
@@ -82,8 +82,8 @@ class ConfigFactory
             $logFileDir = BASE_PATH . '/runtime/xxl_job/logs/';
         }
         $logFileDir = rtrim($logFileDir, '/\\') . DIRECTORY_SEPARATOR;
-        if ($instance->isEnable() && ! is_dir($logFileDir) && ! @mkdir($logFileDir, 0755, true) && ! is_dir($logFileDir)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB log directory: %s.', $logFileDir));
+        if ($instance->isEnable()) {
+            AtomicFile::ensureDirectory($logFileDir, 'XXL-JOB log directory');
         }
         $instance->setLogFileDir($logFileDir);
 

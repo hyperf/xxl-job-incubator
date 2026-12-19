@@ -142,8 +142,11 @@ class ConfigTest extends TestCase
     public function testLogFileDir(): void
     {
         $config = new Config();
+        $this->assertSame('', $config->getNormalizedLogFileDir());
+
         $config->setLogFileDir('/var/log/xxl-job');
         $this->assertSame('/var/log/xxl-job', $config->getLogFileDir());
+        $this->assertSame('/var/log/xxl-job' . DIRECTORY_SEPARATOR, $config->getNormalizedLogFileDir());
     }
 
     public function testExecutionMode(): void

@@ -17,6 +17,7 @@ use Hyperf\XxlJob\Command\JobCommand;
 use Hyperf\XxlJob\Context\JobContext;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Requests\RunRequest;
+use Hyperf\XxlJob\Support\ProcessInspector;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
@@ -26,8 +27,6 @@ use const DIRECTORY_SEPARATOR;
 
 class JobExecutorProcess extends AbstractJobExecutor
 {
-    protected static array $content = [];
-
     public function isRun(int $jobId): bool
     {
         $runProcess = JobRunContent::getId($jobId)?->getExtension('process');
@@ -164,42 +163,7 @@ class JobExecutorProcess extends AbstractJobExecutor
      */
     protected function findDirectChildPids(int $ppid): array
     {
-        // Linux 优先直接扫描 /proc，避免精简 Alpine 容器缺少 pgrep 时静默漏杀子进程
-        if (is_dir('/proc') && is_readable('/proc')) {
-            $children = [];
-            foreach (glob('/proc/[0-9]*/stat') ?: [] as $statFile) {
-                $stat = @file_get_contents($statFile);
-                if ($stat === false) {
-                    continue;
-                }
-                $closing = strrpos($stat, ')');
-                if ($closing === false) {
-                    continue;
-                }
-                $fields = explode(' ', trim(substr($stat, $closing + 2)));
-                // /proc/[pid]/stat 右括号后依次为 state(0), ppid(1)
-                if (isset($fields[1]) && is_numeric($fields[1]) && (int) $fields[1] === $ppid) {
-                    $pid = (int) basename(dirname($statFile));
-                    if ($pid > 0) {
-                        $children[] = $pid;
-                    }
-                }
-            }
-            return $children;
-        }
-
-        $pids = shell_exec(sprintf('pgrep -P %d 2>/dev/null', $ppid));
-        $pids = trim((string) $pids);
-        if ($pids === '') {
-            return [];
-        }
-        $children = [];
-        foreach (preg_split('/\s+/', $pids) ?: [] as $pid) {
-            if (ctype_digit($pid) && (int) $pid > 0) {
-                $children[] = (int) $pid;
-            }
-        }
-        return $children;
+        return ProcessInspector::findDirectChildPids($ppid);
     }
 
     public function run(RunRequest $request, ?callable $callback): void

@@ -12,10 +12,12 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Service\Executor;
 
-use Hyperf\Coroutine\Coroutine;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Requests\RunRequest;
+use Hyperf\XxlJob\Support\AtomicFile;
+use Hyperf\XxlJob\Support\CoroutineFileLock;
+use Hyperf\XxlJob\Support\ProcessInspector;
 
 class JobRunInfoStore
 {
@@ -149,66 +151,29 @@ class JobRunInfoStore
 
     public function getFilePath(int $jobId): string
     {
-        return rtrim($this->config->getLogFileDir(), '/\\') . DIRECTORY_SEPARATOR . sprintf('jobId_%s.info', $jobId);
+        return $this->config->getNormalizedLogFileDir() . sprintf('jobId_%s.info', $jobId);
     }
 
     protected function writeUnlocked(int $jobId, array $info): void
     {
-        $path = $this->getFilePath($jobId);
-        $directory = dirname($path);
-        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB run info directory: %s.', $directory));
-        }
         $json = json_encode($info, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if ($json === false) {
             throw new XxlJobException('Failed to encode XXL-JOB run info.');
         }
 
-        $temporary = tempnam($directory, '.xxl_job_info_');
-        if ($temporary === false) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB run info temporary file in %s.', $directory));
-        }
-        try {
-            if (file_put_contents($temporary, $json) !== strlen($json) || ! @rename($temporary, $path)) {
-                throw new XxlJobException(sprintf('Failed to publish XXL-JOB run info file: %s.', $path));
-            }
-        } finally {
-            // rename 成功后临时路径已不存在；失败时不能留下半截文件
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
-        }
+        AtomicFile::write($this->getFilePath($jobId), $json, '.xxl_job_info_', 'XXL-JOB run info file');
     }
 
     protected function withLock(int $jobId, callable $callback): mixed
     {
-        $path = $this->getFilePath($jobId);
-        $directory = dirname($path);
-        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB run info directory: %s.', $directory));
-        }
-        $handle = @fopen($path . '.lock', 'c');
-        if ($handle === false) {
-            throw new XxlJobException(sprintf('Failed to open XXL-JOB run info lock for JobId:%s.', $jobId));
-        }
-        try {
-            $deadline = microtime(true) + 15;
-            while (! flock($handle, LOCK_EX | LOCK_NB)) {
-                if (microtime(true) >= $deadline) {
-                    throw new XxlJobException(sprintf('Timed out locking XXL-JOB run info for JobId:%s.', $jobId));
-                }
-                // 非阻塞锁加协程睡眠，避免跨进程竞争时阻塞 Swoole worker/dispatcher
-                Coroutine::sleep(0.01);
-            }
-            try {
-                // 替换、核对 logId 后删除必须共用一把锁，否则存在 TOCTOU 窗口
-                return $callback();
-            } finally {
-                flock($handle, LOCK_UN);
-            }
-        } finally {
-            fclose($handle);
-        }
+        // 替换、核对 logId 后删除必须共用一把锁，否则存在 TOCTOU 窗口
+        return CoroutineFileLock::withLock(
+            $this->getFilePath($jobId) . '.lock',
+            static fn () => $callback(),
+            'c',
+            15.0,
+            sprintf('XXL-JOB run info lock for JobId:%s', $jobId)
+        );
     }
 
     protected function isPidAlive(?int $pid, ?int $expectedStartTime): bool
@@ -229,23 +194,7 @@ class JobRunInfoStore
 
     protected function readProcessStartTime(?int $pid): ?int
     {
-        if ($pid === null || $pid <= 0 || ! is_file('/proc/' . $pid . '/stat')) {
-            return null;
-        }
-        $stat = @file_get_contents('/proc/' . $pid . '/stat');
-        if ($stat === false) {
-            return null;
-        }
-        $closing = strrpos($stat, ')');
-        if ($closing === false) {
-            return null;
-        }
-        // comm 可能含空格和括号，必须从最后一个右括号后解析；state 是第 3 列，starttime 是第 22 列
-        $fields = explode(' ', trim(substr($stat, $closing + 2)));
-        if (($fields[0] ?? null) === 'Z') {
-            return null;
-        }
-        return isset($fields[19]) && is_numeric($fields[19]) ? (int) $fields[19] : null;
+        return ProcessInspector::readStartTime($pid);
     }
 
     protected function invalidInfo(string $path): array

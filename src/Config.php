@@ -211,6 +211,14 @@ class Config
         return $this->logFileDir;
     }
 
+    public function getNormalizedLogFileDir(): string
+    {
+        if ($this->logFileDir === '') {
+            return '';
+        }
+        return rtrim($this->logFileDir, '/\\') . DIRECTORY_SEPARATOR;
+    }
+
     public function setLogFileDir(string $logFileDir): void
     {
         $this->logFileDir = $logFileDir;

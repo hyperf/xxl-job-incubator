@@ -14,6 +14,7 @@ namespace Hyperf\XxlJob\Process;
 
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Support\AtomicFile;
 use Throwable;
 
 class JobPipeFileStore
@@ -45,26 +46,12 @@ class JobPipeFileStore
     public function publishReply(string $replyId, int $code, string $message = ''): void
     {
         $this->assertReplyId($replyId);
-        $directory = $this->prepareDirectory();
-        $path = $this->getReplyPath($replyId);
         $json = json_encode(['code' => $code, 'msg' => $message], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             throw new XxlJobException('Failed to encode XXL-JOB kill reply.');
         }
         // 先完整写临时文件再 rename，等待方永远不会读到半截 ACK
-        $temporary = tempnam($directory, 'reply_tmp_');
-        if ($temporary === false) {
-            throw new XxlJobException('Failed to create XXL-JOB kill reply file.');
-        }
-        try {
-            if (file_put_contents($temporary, $json) !== strlen($json) || ! @rename($temporary, $path)) {
-                throw new XxlJobException('Failed to publish XXL-JOB kill reply.');
-            }
-        } finally {
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
-        }
+        AtomicFile::write($this->getReplyPath($replyId), $json, 'reply_tmp_', 'XXL-JOB kill reply');
     }
 
     public function consumeReply(string $replyId): ?array
@@ -114,9 +101,7 @@ class JobPipeFileStore
     protected function prepareDirectory(): string
     {
         $directory = $this->getDirectory();
-        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB pipe directory: %s.', $directory));
-        }
+        AtomicFile::ensureDirectory($directory, 'XXL-JOB pipe directory');
         return $directory;
     }
 
