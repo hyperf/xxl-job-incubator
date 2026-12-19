@@ -446,6 +446,57 @@ class JobSerialExecutionServiceTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    public function testHandleThrowsWhenRunRequestAndKillJobIdBothMissing(): void
+    {
+        $service = $this->createRealService();
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('RunRequest or valid killJobId is required.');
+        $service->handle(null, 0);
+    }
+
+    public function testCoverEarlyDrainsExistingSerialQueue(): void
+    {
+        $service = $this->createRealService();
+        $this->injectChannel($service, '1', $this->createChannelWithRequests([
+            $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101),
+            $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 102),
+        ]));
+        $this->apiRequest->shouldReceive('multipleCallback')
+            ->once()
+            ->with([
+                ['logId' => 101, 'logDateTime' => 20240101120000],
+                ['logId' => 102, 'logDateTime' => 20240101120000],
+            ], 500, 'block strategy effect：Cover Early [job running, killed]')
+            ->andReturnNull();
+
+        $ref = new ReflectionClass(JobSerialExecutionService::class);
+        $method = $ref->getMethod('drainSerialQueue');
+        $method->setAccessible(true);
+        $method->invoke($service, 1, 'block strategy effect：Cover Early [job running, killed]');
+
+        $channels = $ref->getProperty('channels');
+        $channels->setAccessible(true);
+        self::assertTrue($channels->getValue($service)[1]->isEmpty());
+    }
+
+    public function testFailPendingJobsKillsRunningTask(): void
+    {
+        $running = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100);
+        $running->setExtension('cid', 999);
+        JobRunContent::setJobId(1, $running);
+
+        $service = $this->createService();
+        $service->shouldReceive('kill')->once()->with(1, 100)->andReturnTrue();
+        $this->apiRequest->shouldReceive('multipleCallback')
+            ->once()
+            ->with([['logId' => 100, 'logDateTime' => 20240101120000]], 500, 'shutdown')
+            ->andReturnNull();
+
+        $service->failPendingJobs('shutdown');
+        $this->addToAssertionCount(1);
+    }
+
     /**
      * 重置 JobRunContent 静态状态，避免测试间污染。
      */

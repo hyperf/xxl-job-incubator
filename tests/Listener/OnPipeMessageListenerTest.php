@@ -99,4 +99,24 @@ class OnPipeMessageListenerTest extends TestCase
             }
         }
     }
+
+    public function testUnexpectedErrorWithoutReplyOrLogIdDoesNotEscapeCoroutine(): void
+    {
+        $config = new Config();
+        $config->setAppName('safe-error-test');
+        $config->setLogFileDir('/tmp/safe-error-' . uniqid('', true));
+        $store = new JobPipeFileStore($config);
+        $serialService = m::mock(JobSerialExecutionService::class);
+        $serialService->shouldReceive('handle')->once()->with(null, 0)->andThrow(new XxlJobException('RunRequest or valid killJobId is required.'));
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once()->with('RunRequest or valid killJobId is required.');
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldNotReceive('callback');
+        $listener = new OnPipeMessageListener($serialService, m::mock(ConfigInterface::class), $logger, $store, $apiRequest);
+
+        $listener->process(new PipeMessage(new JobPipeMessage(runRequest: null, killJobId: 0)));
+        Coroutine::sleep(0.05);
+
+        $this->addToAssertionCount(1);
+    }
 }

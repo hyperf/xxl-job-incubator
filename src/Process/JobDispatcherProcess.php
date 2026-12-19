@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Hyperf\XxlJob\Process;
 
 use Hyperf\Contract\StdoutLoggerInterface;
+use Hyperf\Coroutine\Coroutine;
 use Hyperf\Process\AbstractProcess;
 use Hyperf\Process\ProcessManager;
 use Hyperf\XxlJob\Config;
@@ -90,46 +91,50 @@ class JobDispatcherProcess extends AbstractProcess
         // Keep original behavior when auto-restart is disabled
         if ($maxLifetime <= 0) {
             while (ProcessManager::isRunning()) {
-                sleep(1);
+                Coroutine::sleep(1);
             }
+            $this->gracefulShutdown();
             return;
         }
 
         while (ProcessManager::isRunning()) {
-            sleep(1);
+            Coroutine::sleep(1);
 
             $elapsed = time() - $this->startedAt;
             if ($elapsed < $maxLifetime) {
                 continue;
             }
 
-            self::$acceptingJobs = false;
             $this->stdoutLogger->info(sprintf(
                 'XXL-JOB dispatcher process ran %s, reached max lifetime, shutting down',
                 $this->formatDuration($elapsed),
             ));
-
-            $shutdownStartedAt = time();
-            while (ProcessManager::isRunning()) {
-                if (! $this->jobSerialExecutionService->hasPendingJobs()) {
-                    $this->stdoutLogger->info('XXL-JOB dispatcher process: no running or queued jobs, exiting safely');
-                    return;
-                }
-                if (time() - $shutdownStartedAt >= $this->shutdownTimeout) {
-                    $this->stdoutLogger->warning('XXL-JOB dispatcher graceful shutdown timed out, failing unfinished jobs');
-                    try {
-                        // 超时退出前必须告知 admin，不能让运行中和排队日志永久停在 running
-                        $this->jobSerialExecutionService->failPendingJobs('XXL-JOB dispatcher exceeded graceful shutdown timeout; job not completed.');
-                    } catch (Throwable $throwable) {
-                        $this->stdoutLogger->error($throwable->getMessage());
-                    }
-                    return;
-                }
-                sleep(1);
-            }
-
+            $this->gracefulShutdown();
             return;
         }
+
+        $this->gracefulShutdown();
+    }
+
+    protected function gracefulShutdown(): void
+    {
+        self::$acceptingJobs = false;
+        $shutdownStartedAt = time();
+        while ($this->jobSerialExecutionService->hasPendingJobs()) {
+            if (time() - $shutdownStartedAt >= $this->shutdownTimeout) {
+                $this->stdoutLogger->warning('XXL-JOB dispatcher graceful shutdown timed out, failing unfinished jobs');
+                try {
+                    // 超时退出前必须告知 admin，不能让运行中和排队日志永久停在 running
+                    $this->jobSerialExecutionService->failPendingJobs('XXL-JOB dispatcher exceeded graceful shutdown timeout; job not completed.');
+                } catch (Throwable $throwable) {
+                    $this->stdoutLogger->error($throwable->getMessage());
+                }
+                return;
+            }
+            Coroutine::sleep(1);
+        }
+
+        $this->stdoutLogger->info('XXL-JOB dispatcher process: no running or queued jobs, exiting safely');
     }
 
     protected function pipeFileStore(): JobPipeFileStore

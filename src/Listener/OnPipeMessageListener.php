@@ -72,8 +72,6 @@ class OnPipeMessageListener implements ListenerInterface
                             } catch (Throwable $callbackError) {
                                 $this->logger->error($callbackError->getMessage());
                             }
-                        } else {
-                            throw $throwable;
                         }
                     }
                 });

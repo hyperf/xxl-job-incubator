@@ -52,7 +52,10 @@ class JobSerialExecutionService extends BaseService
         }
 
         // run job
-        if ($runRequest && ! JobDispatcherProcess::isAcceptingJobs()) {
+        if ($runRequest === null) {
+            throw new XxlJobException('RunRequest or valid killJobId is required.');
+        }
+        if (! JobDispatcherProcess::isAcceptingJobs()) {
             // max_process_lifetime 进入退出阶段后不再接单，避免进程永远等不到队列清空
             $this->processing[$runRequest->getLogId()] = $runRequest;
             try {
@@ -100,10 +103,14 @@ class JobSerialExecutionService extends BaseService
     public function failPendingJobs(string $message): void
     {
         $requests = $this->processing;
+        $runningToKill = [];
         foreach (JobRunContent::getRunningJobIds() as $jobId) {
             $request = JobRunContent::getId($jobId);
             if ($request) {
                 $requests[$request->getLogId()] = $request;
+                if ($request->getExtension('process') !== null || $request->getExtension('cid') !== null || $this->jobRunInfoStore()->get($jobId) !== []) {
+                    $runningToKill[$jobId] = $request->getLogId();
+                }
             }
         }
         foreach ($this->channels as $channel) {
@@ -118,6 +125,15 @@ class JobSerialExecutionService extends BaseService
         $this->channels = [];
         $this->mark = [];
         $this->processing = [];
+
+        foreach ($runningToKill as $jobId => $logId) {
+            try {
+                // 超时退出前主动终止正在运行的任务，避免子进程成为孤儿继续执行
+                $this->kill($jobId, $logId);
+            } catch (Throwable) {
+                // 终止异常不能阻断后续向 admin 补发失败回调
+            }
+        }
 
         $data = [];
         foreach ($requests as $request) {
@@ -158,7 +174,7 @@ class JobSerialExecutionService extends BaseService
                             }
                         });
                     } else {
-                        sleep(1);
+                        Coroutine::sleep(1);
                     }
                 }
             } finally {
@@ -181,6 +197,8 @@ class JobSerialExecutionService extends BaseService
                             return;
                         }
                         $jobId = $runRequest->getJobId();
+                        // 若此前存在串行排队的旧任务，COVER_EARLY 也应将其覆盖清空
+                        $this->drainSerialQueue($jobId, 'block strategy effect：Cover Early [job running, killed]');
                         $running = JobRunContent::getId($jobId);
                         if ($running) {
                             if ($this->kill($jobId, $running->getLogId(), 'block strategy effect：Cover Early [job running, killed]') === false) {
@@ -323,6 +341,28 @@ class JobSerialExecutionService extends BaseService
             }
         }
         $this->apiRequest->multipleCallback($data, 500, 'scheduling center kill job. [job not executed, in the job queue, killed.]');
+    }
+
+    protected function drainSerialQueue(int $jobId, string $message): void
+    {
+        $serialChannel = $this->channels[$jobId] ?? null;
+        if (! $serialChannel) {
+            return;
+        }
+        $data = [];
+        while (! $serialChannel->isEmpty()) {
+            $queued = $serialChannel->pop(0.01);
+            if (! $queued instanceof RunRequest) {
+                break;
+            }
+            $data[] = [
+                'logId' => $queued->getLogId(),
+                'logDateTime' => $queued->getLogDateTime(),
+            ];
+        }
+        if ($data !== []) {
+            $this->apiRequest->multipleCallback($data, 500, $message);
+        }
     }
 
     /**
