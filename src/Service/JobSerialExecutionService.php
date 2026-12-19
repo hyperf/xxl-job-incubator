@@ -114,11 +114,7 @@ class JobSerialExecutionService extends BaseService
             }
         }
         foreach ($this->channels as $channel) {
-            while (! $channel->isEmpty()) {
-                $request = $channel->pop(0.01);
-                if (! $request instanceof RunRequest) {
-                    break;
-                }
+            foreach ($this->drainChannel($channel) as $request) {
                 $requests[$request->getLogId()] = $request;
             }
         }
@@ -292,18 +288,11 @@ class JobSerialExecutionService extends BaseService
             $runRequest->getLogId(),
             $throwable->getMessage()
         );
-        $logger = $this->container->has(StdoutLoggerInterface::class)
-            ? $this->container->get(StdoutLoggerInterface::class)
-            : null;
-        $logger?->error($message);
+        $this->logError($message);
 
         JobRunContent::remove($runRequest->getJobId(), $runRequest->getLogId());
-        try {
-            $this->callback($runRequest, 500, $message);
-        } catch (Throwable $callbackError) {
-            // admin 不可达时只记录：回调失败不能反过来打断该 jobId 的串行队列
-            $logger?->error((string) $callbackError);
-        }
+        // admin 不可达时只记录：回调失败不能反过来打断该 jobId 的串行队列
+        $this->callbackSafely($runRequest, 500, $message);
     }
 
     protected function remove(int $jobId, ?Channel $channel = null): void
@@ -338,12 +327,10 @@ class JobSerialExecutionService extends BaseService
         $data = [];
         foreach ([$jobId, 'coverEarlyJob_' . $jobId] as $key) {
             $channel = $this->channels[$key] ?? null;
-            while ($channel && ! $channel->isEmpty()) {
-                // isEmpty 与 pop 之间 loop 可能抢走最后一条消息；false 不是可回调的 RunRequest
-                $runRequest = $channel->pop(0.01);
-                if (! $runRequest instanceof RunRequest) {
-                    break;
-                }
+            if (! $channel) {
+                continue;
+            }
+            foreach ($this->drainChannel($channel) as $runRequest) {
                 $data[] = [
                     'logId' => $runRequest->getLogId(),
                     'logDateTime' => $runRequest->getLogDateTime(),
@@ -360,11 +347,7 @@ class JobSerialExecutionService extends BaseService
             return;
         }
         $data = [];
-        while (! $serialChannel->isEmpty()) {
-            $queued = $serialChannel->pop(0.01);
-            if (! $queued instanceof RunRequest) {
-                break;
-            }
+        foreach ($this->drainChannel($serialChannel) as $queued) {
             $data[] = [
                 'logId' => $queued->getLogId(),
                 'logDateTime' => $queued->getLogDateTime(),
@@ -378,6 +361,23 @@ class JobSerialExecutionService extends BaseService
                 $this->logError(sprintf('XXL-JOB JobId:%s failed to callback drained serial queue: %s', $jobId, $throwable->getMessage()));
             }
         }
+    }
+
+    /**
+     * @return RunRequest[]
+     */
+    protected function drainChannel(Channel $channel): array
+    {
+        $requests = [];
+        while (! $channel->isEmpty()) {
+            // isEmpty 与 pop 之间 loop 可能抢走最后一条消息；false 不是可回调的 RunRequest
+            $request = $channel->pop(0.01);
+            if (! $request instanceof RunRequest) {
+                break;
+            }
+            $requests[] = $request;
+        }
+        return $requests;
     }
 
     protected function callbackSafely(RunRequest $runRequest, int $handleCode, string $message): void
