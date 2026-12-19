@@ -83,6 +83,9 @@ class BootAppRouteListener implements ListenerInterface
         $executorServerPort = $this->xxlConfig->getExecutorServerPort();
 
         $servers = $this->config->get('server.servers');
+        if (! is_array($servers)) {
+            $servers = [];
+        }
         $httpServerRouter = null;
         $serverConfig = null;
         foreach ($servers as $server) {
@@ -114,6 +117,9 @@ class BootAppRouteListener implements ListenerInterface
                     $executorServerHost = Network::ip();
                 }
             }
+        }
+        $configuredPort = $this->config->get('xxl_job.executor_server.port');
+        if ($configuredPort === null || $configuredPort === '' || (int) $configuredPort <= 0) {
             $executorServerPort = $serverConfig['port'];
         }
 
@@ -139,8 +145,7 @@ class BootAppRouteListener implements ListenerInterface
 
         $classes = AnnotationCollector::getClassesByAnnotation(XxlJob::class);
         foreach ($classes as $className => $annotation) {
-            $classObj = $this->container->get($className);
-            if (! $classObj instanceof JobHandlerInterface) {
+            if (! is_subclass_of($className, JobHandlerInterface::class)) {
                 throw new Exception(sprintf('The %s job should be implement the %s interface', $className, JobHandlerInterface::class));
             }
             if ($annotation instanceof XxlJob) {

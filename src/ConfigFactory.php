@@ -59,8 +59,14 @@ class ConfigFactory
         $instance->setExecutorServerPort(intval($config->get('xxl_job.executor_server.port') ?? 9501));
         $instance->setExecutorServerPrefixUrl($config->get('xxl_job.executor_server.prefix_url') ?? '');
         $instance->setExecutionMode($config->get('xxl_job.execution_mode') ?? '');
-        if ($config->has('xxl_job.guzzle.config') && ! empty($config->get('xxl_job.guzzle.config'))) {
-            $instance->setGuzzleConfig($config->get('xxl_job.guzzle.config'));
+        $guzzleConfig = null;
+        if ($config->has('xxl_job.guzzle_config') && ! empty($config->get('xxl_job.guzzle_config'))) {
+            $guzzleConfig = $config->get('xxl_job.guzzle_config');
+        } elseif ($config->has('xxl_job.guzzle.config') && ! empty($config->get('xxl_job.guzzle.config'))) {
+            $guzzleConfig = $config->get('xxl_job.guzzle.config');
+        }
+        if (is_array($guzzleConfig)) {
+            $instance->setGuzzleConfig($guzzleConfig);
         }
         $instance->setLogRetentionDays((int) ($config->get('xxl_job.log_retention_days') ?? -1));
         $instance->setMaxProcessLifetime((int) ($config->get('xxl_job.max_process_lifetime') ?? -1));
@@ -70,12 +76,13 @@ class ConfigFactory
 
         $instance->setStartCommand($config->get('xxl_job.start_command') ?? [$phpBinaryPath, BASE_PATH . '/bin/hyperf.php']);
 
-        $logFileDir = $config->get('xxl_job.file_logger.dir');
-        if (! $logFileDir) {
+        $logFileDir = (string) ($config->get('xxl_job.file_logger.dir') ?? '');
+        if ($logFileDir === '') {
             $logFileDir = BASE_PATH . '/runtime/xxl_job/logs/';
         }
-        if (! is_dir($logFileDir)) {
-            mkdir($logFileDir, 0755, true);
+        $logFileDir = rtrim($logFileDir, '/\\') . DIRECTORY_SEPARATOR;
+        if (! is_dir($logFileDir) && ! @mkdir($logFileDir, 0755, true) && ! is_dir($logFileDir)) {
+            // 目录创建失败交由后续读写阶段明确报错，不在此处静默吞掉
         }
         $instance->setLogFileDir($logFileDir);
 

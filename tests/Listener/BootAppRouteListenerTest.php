@@ -17,6 +17,8 @@ use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Di\Annotation\AnnotationCollector;
 use Hyperf\Framework\Event\BootApplication;
 use Hyperf\HttpServer\Router\DispatcherFactory;
+use Hyperf\HttpServer\Router\RouteCollector;
+use Hyperf\Server\ServerInterface;
 use Hyperf\Support\Reflection\ClassInvoker;
 use Hyperf\XxlJob\Annotation\XxlJob;
 use Hyperf\XxlJob\Config;
@@ -50,7 +52,8 @@ class BootAppRouteListenerTest extends TestCase
         $jobHandlerManager = new JobHandlerManager();
         $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn($jobHandlerManager);
         $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn(m::mock(StdoutLoggerInterface::class));
-        $container->shouldReceive('get')->with(BarJobClass::class)->andReturn(m::mock(BarJobClass::class));
+        // 类级注解不应在 BootApplication 阶段提前实例化 Handler
+        $container->shouldNotReceive('get')->with(BarJobClass::class);
 
         $listener = new BootAppRouteListener($container);
         $listener = new ClassInvoker($listener);
@@ -108,5 +111,108 @@ class BootAppRouteListenerTest extends TestCase
 
         self::assertNull($jobHandlerManager->getJobHandlers('disabled-method'));
         self::assertNull($jobHandlerManager->getJobHandlers('disabled-class'));
+    }
+
+    public function testProcessPreservesExplicitPortWhenHostAutoDetected(): void
+    {
+        $config = new Config();
+        $config->setEnable(true);
+        $config->setExecutorServerHost('');
+        $config->setExecutorServerPort(19501);
+        $config->setExecutorServerPrefixUrl('php-xxl-job');
+
+        $hyperfConfig = m::mock(ConfigInterface::class);
+        $hyperfConfig->shouldReceive('get')->with('server.servers')->andReturn([
+            ['name' => 'http', 'type' => ServerInterface::SERVER_HTTP, 'host' => '10.0.0.8', 'port' => 9501],
+        ]);
+        $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.port')->andReturn(19501);
+
+        $router = m::mock(RouteCollector::class);
+        $dispatcherFactory = m::mock(DispatcherFactory::class);
+        $dispatcherFactory->shouldReceive('getRouter')->with('http')->andReturn($router);
+
+        $route = m::mock(XxlJobRoute::class);
+        $route->shouldReceive('add')->once()->with($router, 'php-xxl-job/');
+
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('debug')->once();
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('has')->andReturnFalse();
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn($route);
+        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn($dispatcherFactory);
+        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
+        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+
+        $listener = new BootAppRouteListener($container);
+        $listener->process(new BootApplication());
+
+        self::assertSame('http://10.0.0.8:19501/php-xxl-job/', $config->getClientUrl());
+    }
+
+    public function testProcessFallsBackToServerPortWhenOnlyHostConfigured(): void
+    {
+        $config = new Config();
+        $config->setEnable(true);
+        $config->setExecutorServerHost('192.168.1.20');
+        $config->setExecutorServerPort(9501);
+        $config->setExecutorServerPrefixUrl('php-xxl-job');
+
+        $hyperfConfig = m::mock(ConfigInterface::class);
+        $hyperfConfig->shouldReceive('get')->with('server.servers')->andReturn([
+            ['name' => 'http', 'type' => ServerInterface::SERVER_HTTP, 'host' => '0.0.0.0', 'port' => 8088],
+        ]);
+        $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.port')->andReturn(null);
+
+        $router = m::mock(RouteCollector::class);
+        $dispatcherFactory = m::mock(DispatcherFactory::class);
+        $dispatcherFactory->shouldReceive('getRouter')->with('http')->andReturn($router);
+
+        $route = m::mock(XxlJobRoute::class);
+        $route->shouldReceive('add')->once()->with($router, 'php-xxl-job/');
+
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('debug')->once();
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('has')->andReturnFalse();
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn($route);
+        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn($dispatcherFactory);
+        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
+        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+
+        $listener = new BootAppRouteListener($container);
+        $listener->process(new BootApplication());
+
+        self::assertSame('http://192.168.1.20:8088/php-xxl-job/', $config->getClientUrl());
+    }
+
+    public function testProcessHandlesMissingServersConfigGracefully(): void
+    {
+        $config = new Config();
+        $config->setEnable(true);
+
+        $hyperfConfig = m::mock(ConfigInterface::class);
+        $hyperfConfig->shouldReceive('get')->with('server.servers')->andReturn(null);
+
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('warning')->once();
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn(m::mock(XxlJobRoute::class));
+        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn(m::mock(DispatcherFactory::class));
+        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
+        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+
+        $listener = new BootAppRouteListener($container);
+        $listener->process(new BootApplication());
+
+        self::assertFalse($config->isEnable());
     }
 }
