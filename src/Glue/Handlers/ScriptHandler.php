@@ -105,7 +105,7 @@ class ScriptHandler extends AbstractGlueHandler
             }
             throw $throwable;
         } finally {
-            // JobRunContent 由外层 AbstractJobExecutor::execute() 在回调和 AfterJobRun 完成后统一清理
+            // JobRunContent 由外层 AbstractJobExecutor::execute() 在回调完成后、AfterJobRun 之前统一清理
             $this->jobExecutorProcess->removeJobFileInfo($request->getJobId(), $request->getLogId());
         }
     }
