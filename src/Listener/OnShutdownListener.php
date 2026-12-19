@@ -81,7 +81,7 @@ class OnShutdownListener implements ListenerInterface
         }
         $content = trim((string) $response->getBody());
         if ($content === '') {
-            return true;
+            return false;
         }
         $result = json_decode($content, true);
         return is_array($result) && (int) ($result['code'] ?? 0) === 200;

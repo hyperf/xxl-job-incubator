@@ -154,7 +154,7 @@ class ApiRequest
         }
         $content = trim((string) $response->getBody());
         if ($content === '') {
-            return;
+            throw new XxlJobException('XXL-JOB callback returned an empty response.');
         }
         $result = json_decode($content, true);
         if (! is_array($result)) {

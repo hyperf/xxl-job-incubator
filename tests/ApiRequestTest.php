@@ -213,4 +213,17 @@ class ApiRequestTest extends TestCase
         $this->expectExceptionMessage('code 502');
         $apiRequest->callback(1, 20240101000000, 200);
     }
+
+    public function testCallbackRejectsEmptyResponse(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->andReturn(new Response(200, [], ''));
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('empty response');
+        $apiRequest->callback(1, 20240101000000, 200);
+    }
 }

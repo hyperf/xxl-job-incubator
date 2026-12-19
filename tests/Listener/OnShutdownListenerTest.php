@@ -178,4 +178,30 @@ class OnShutdownListenerTest extends TestCase
         $listener->process(new OnShutdown(m::mock(Server::class)));
         $this->addToAssertionCount(1);
     }
+
+    public function testProcessLogsErrorWhenResponseBodyIsEmpty(): void
+    {
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once();
+        $logger->shouldNotReceive('info');
+
+        $config = new Config();
+        $config->setEnable(true);
+        $config->setAppName('test-app');
+        $config->setClientUrl('http://localhost:9501/test');
+
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldReceive('registryRemove')
+            ->once()
+            ->andReturn(new Response(200, [], ''));
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(ApiRequest::class)->andReturn($apiRequest);
+
+        $listener = new OnShutdownListener($container);
+        $listener->process(new OnShutdown(m::mock(Server::class)));
+        $this->addToAssertionCount(1);
+    }
 }

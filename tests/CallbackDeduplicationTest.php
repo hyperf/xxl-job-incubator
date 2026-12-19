@@ -133,6 +133,30 @@ class CallbackDeduplicationTest extends TestCase
         self::assertSame(2, $attempts);
     }
 
+    public function testEmptyResponseDoesNotMarkCallbackDone(): void
+    {
+        $success = new Response(200, [], '{"code":200}');
+        $attempts = 0;
+        $api = m::mock(ApiRequest::class, [$this->config])->makePartial();
+        $api->shouldReceive('request')->twice()->andReturnUsing(static function () use (&$attempts, $success) {
+            ++$attempts;
+            if ($attempts === 1) {
+                return new Response(200, [], '');
+            }
+            return $success;
+        });
+
+        try {
+            $api->callback(103, 123456, 200);
+            self::fail('Expected empty callback response to throw.');
+        } catch (XxlJobException $exception) {
+            self::assertStringContainsString('empty response', $exception->getMessage());
+        }
+        self::assertSame($success, $api->callback(103, 123456, 200));
+        self::assertNull($api->callback(103, 123456, 200));
+        self::assertSame(2, $attempts);
+    }
+
     public function testCallbackGuardWorksWithoutTrailingSlashInLogFileDir(): void
     {
         $config = new Config();
@@ -191,20 +215,23 @@ class CallbackDeduplicationTest extends TestCase
     public function testParentSkipsFailureCallbackAfterChildReported(): void
     {
         $autoload = dirname((new ReflectionClass(ClassLoader::class))->getFileName(), 2) . '/autoload.php';
+        $packageSrc = dirname(__DIR__) . '/src/';
         $childLog = $this->directory . '/child.log';
         $code = sprintf(
-            'require %s; ! defined("BASE_PATH") && define("BASE_PATH", %s); '
+            '$loader = require %s; $loader->setPsr4("Hyperf\\\\XxlJob\\\\", [%s]); '
+            . '! defined("BASE_PATH") && define("BASE_PATH", %s); '
             . '$config = new \Hyperf\XxlJob\Config(); $config->setLogFileDir(%s); '
             . '$api = new class($config) extends \Hyperf\XxlJob\Api\ApiRequest { '
             . 'public function request(string $method, string $uri, array $options = []): \Psr\Http\Message\ResponseInterface { '
-            . 'file_put_contents(%s, "child-callback", FILE_APPEND); return new \GuzzleHttp\Psr7\Response(); '
+            . 'file_put_contents(%s, "child-callback", FILE_APPEND); return new \GuzzleHttp\Psr7\Response(200, [], \'{"code":200}\'); '
             . '} }; $api->callback(100, 123456, 500, "child failed"); exit(1);',
             var_export($autoload, true),
+            var_export($packageSrc, true),
             var_export($this->directory, true),
             var_export($this->config->getLogFileDir(), true),
             var_export($childLog, true),
         );
-        $this->config->setStartCommand([PHP_BINARY, '-r', $code]);
+        $this->config->setStartCommand([PHP_BINARY, '-r', $code, '--']);
         $api = m::mock(ApiRequest::class, [$this->config])->makePartial();
         $api->shouldNotReceive('request');
         $executor = new JobExecutorProcess(
