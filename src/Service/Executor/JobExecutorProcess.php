@@ -88,9 +88,15 @@ class JobExecutorProcess extends AbstractJobExecutor
             }
         }
 
+        if ($msg !== '') {
+            // 标记由 kill 统一上报终止原因，避免 executeCommand 的 finally 竞态覆盖文案
+            $runRequest->setExtension('killCallback', true);
+        }
+
         try {
             if ('\\' === DIRECTORY_SEPARATOR) {
                 if (! $runProcess instanceof Process) {
+                    $runRequest->setExtension('killCallback', false);
                     return false;
                 }
                 $runProcess->stop();
@@ -110,11 +116,13 @@ class JobExecutorProcess extends AbstractJobExecutor
                     ? $runProcess->isRunning()
                     : $this->jobRunInfoStore()->isRun($info);
                 if ($stillRunning) {
+                    $runRequest->setExtension('killCallback', false);
                     $this->stdoutLogger->error(sprintf('XXL-JOB JobId:%s LogId:%s could not be killed.', $jobId, $logId));
                     return false;
                 }
             }
         } catch (Throwable $throwable) {
+            $runRequest->setExtension('killCallback', false);
             $this->stdoutLogger->error($throwable->getMessage());
             return false;
         }
@@ -130,9 +138,68 @@ class JobExecutorProcess extends AbstractJobExecutor
 
     public function getPidByPpid(int $ppid): array
     {
-        $pids = shell_exec("pgrep -P {$ppid}");
+        if ($ppid <= 0) {
+            return [];
+        }
+        $descendants = [];
+        $visited = [$ppid => true];
+        $queue = [$ppid];
+        while ($queue !== []) {
+            $current = array_shift($queue);
+            foreach ($this->findDirectChildPids($current) as $childPid) {
+                if (isset($visited[$childPid])) {
+                    continue;
+                }
+                $visited[$childPid] = true;
+                $descendants[] = (string) $childPid;
+                $queue[] = $childPid;
+            }
+        }
+        // 深层子进程优先终止，避免父进程死后孙进程变成孤儿
+        return array_reverse($descendants);
+    }
+
+    /**
+     * @return int[]
+     */
+    protected function findDirectChildPids(int $ppid): array
+    {
+        // Linux 优先直接扫描 /proc，避免精简 Alpine 容器缺少 pgrep 时静默漏杀子进程
+        if (is_dir('/proc') && is_readable('/proc')) {
+            $children = [];
+            foreach (glob('/proc/[0-9]*/stat') ?: [] as $statFile) {
+                $stat = @file_get_contents($statFile);
+                if ($stat === false) {
+                    continue;
+                }
+                $closing = strrpos($stat, ')');
+                if ($closing === false) {
+                    continue;
+                }
+                $fields = explode(' ', trim(substr($stat, $closing + 2)));
+                // /proc/[pid]/stat 右括号后依次为 state(0), ppid(1)
+                if (isset($fields[1]) && is_numeric($fields[1]) && (int) $fields[1] === $ppid) {
+                    $pid = (int) basename(dirname($statFile));
+                    if ($pid > 0) {
+                        $children[] = $pid;
+                    }
+                }
+            }
+            return $children;
+        }
+
+        $pids = shell_exec(sprintf('pgrep -P %d 2>/dev/null', $ppid));
         $pids = trim((string) $pids);
-        return $pids ? explode(PHP_EOL, $pids) : [];
+        if ($pids === '') {
+            return [];
+        }
+        $children = [];
+        foreach (preg_split('/\s+/', $pids) ?: [] as $pid) {
+            if (ctype_digit($pid) && (int) $pid > 0) {
+                $children[] = (int) $pid;
+            }
+        }
+        return $children;
     }
 
     public function run(RunRequest $request, ?callable $callback): void
@@ -216,8 +283,10 @@ class JobExecutorProcess extends AbstractJobExecutor
                         $this->stopProcess($process);
                     }
                     $this->stdoutLogger->warning($failure);
-                    // 父进程只补失败结果；成功任务的业务回调仍由子进程负责
-                    $this->callbackSafely($request, 500, $failure);
+                    // 父进程只补失败结果；成功任务的业务回调由子进程负责，kill 路径则由 kill() 统一上报
+                    if (! $request->getExtension('killCallback')) {
+                        $this->callbackSafely($request, 500, $failure);
+                    }
                 }
                 try {
                     $this->removeJobFileInfo($request->getJobId(), $request->getLogId());

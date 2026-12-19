@@ -30,6 +30,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use ReflectionClass;
+use Swoole\Coroutine;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Process;
 
@@ -191,6 +192,36 @@ class JobRunInfoStoreTest extends TestCase
         self::assertTrue($service->isRun(1));
         $this->store->put($this->createRunRequest(200), JobRunInfoStore::TYPE_PROCESS);
         self::assertTrue($service->isRun(1));
+    }
+
+    public function testGetFilePathNormalizesDirectoryWithoutTrailingSlash(): void
+    {
+        $config = new Config();
+        $config->setLogFileDir($this->directory);
+        $store = new JobRunInfoStore($config);
+
+        self::assertSame($this->directory . DIRECTORY_SEPARATOR . 'jobId_7.info', $store->getFilePath(7));
+    }
+
+    public function testWithLockWaitsNonBlockingUntilReleased(): void
+    {
+        $lockPath = $this->store->getFilePath(1) . '.lock';
+        $handle = fopen($lockPath, 'c');
+        self::assertNotFalse($handle);
+        self::assertTrue(flock($handle, LOCK_EX | LOCK_NB));
+
+        $released = false;
+        Coroutine::create(static function () use ($handle, &$released): void {
+            Coroutine::sleep(0.05);
+            $released = true;
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        });
+
+        $this->store->put($this->createRunRequest(300), JobRunInfoStore::TYPE_COROUTINE);
+
+        self::assertTrue($released);
+        self::assertSame(300, $this->store->get(1)['logId']);
     }
 
     private function createCoroutineExecutor(?StdoutLoggerInterface $logger = null): JobExecutorCoroutine

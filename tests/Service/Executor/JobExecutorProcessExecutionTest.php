@@ -27,6 +27,7 @@ use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use ReflectionClass;
 use Swoole\Coroutine;
+use Symfony\Component\Process\Process;
 
 /**
  * @internal
@@ -152,6 +153,57 @@ class JobExecutorProcessExecutionTest extends TestCase
         $this->expectExceptionMessage('process pid is unavailable');
 
         $this->createExecutor()->putJobFileInfo(null, $this->createRunRequest());
+    }
+
+    public function testGetPidByPpidTraversesProcessTreeRecursively(): void
+    {
+        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->apiRequest, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class)) extends JobExecutorProcess {
+            protected function findDirectChildPids(int $ppid): array
+            {
+                return match ($ppid) {
+                    100 => [200, 201],
+                    200 => [300],
+                    300 => [400],
+                    // 模拟环路，验证不会死循环
+                    400 => [100],
+                    default => [],
+                };
+            }
+        };
+
+        // 应包含全部后代（含孙进程与曾孙进程）且按深层优先逆序返回
+        self::assertSame(['400', '300', '201', '200'], $executor->getPidByPpid(100));
+        self::assertSame([], $executor->getPidByPpid(0));
+    }
+
+    public function testKillPreservesKillMessageWithoutCompetingCallback(): void
+    {
+        $this->config->setStartCommand([PHP_BINARY, '-r', 'sleep(30);']);
+        $this->apiRequest->shouldReceive('callback')
+            ->once()
+            ->with(100, 123456, 500, 'Job toStop, stopReason:scheduling center kill job.')
+            ->andReturnNull();
+
+        $request = $this->createRunRequest();
+        JobRunContent::setJobId(1, $request);
+        $executor = $this->createExecutor();
+        $executor->executeCommand($request);
+
+        try {
+            $deadline = microtime(true) + 5;
+            while (! $request->getExtension('process') instanceof Process && microtime(true) < $deadline) {
+                Coroutine::sleep(0.01);
+            }
+            self::assertInstanceOf(Process::class, $request->getExtension('process'));
+
+            self::assertTrue($executor->kill(1, 100, 'Job toStop, stopReason:scheduling center kill job.'));
+            $this->waitForCompletion();
+        } finally {
+            $process = $request->getExtension('process');
+            if ($process instanceof Process && $process->isRunning()) {
+                $process->stop();
+            }
+        }
     }
 
     private function createExecutor(): JobExecutorProcess

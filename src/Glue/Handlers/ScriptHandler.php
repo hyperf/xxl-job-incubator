@@ -15,7 +15,6 @@ namespace Hyperf\XxlJob\Glue\Handlers;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Glue\GlueEnum;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobRunContent;
 use Symfony\Component\Process\Process;
 use Throwable;
 
@@ -32,7 +31,7 @@ class ScriptHandler extends AbstractGlueHandler
         $this->jobExecutorCoroutine->executeCoroutine($request, function (RunRequest $request) {
             $filePath = $this->generateFilePath($request->getJobId(), $request->getGlueUpdatetime(), $request->getGlueType());
             if (! is_file($filePath)) {
-                file_put_contents($filePath, $request->getGlueSource());
+                $this->writeScriptAtomically($filePath, $request->getGlueSource());
             }
             $this->executeCmd($filePath, $request);
         });
@@ -48,15 +47,41 @@ class ScriptHandler extends AbstractGlueHandler
         return dirname($this->config->getLogFileDir(), 1) . '/glue_scripts/';
     }
 
+    protected function writeScriptAtomically(string $filePath, string $content): void
+    {
+        $directory = dirname($filePath);
+        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
+            throw new XxlJobException(sprintf('Failed to create XXL-JOB script directory: %s.', $directory));
+        }
+        $temporary = tempnam($directory, '.glue_');
+        if ($temporary === false) {
+            throw new XxlJobException(sprintf('Failed to create temporary script file in %s.', $directory));
+        }
+        try {
+            if (file_put_contents($temporary, $content) !== strlen($content) || ! @rename($temporary, $filePath)) {
+                throw new XxlJobException(sprintf('Failed to publish XXL-JOB script file: %s.', $filePath));
+            }
+        } finally {
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
+        }
+    }
+
     protected function executeCmd(string $filePath, RunRequest $request): void
     {
         $bin = $this->getCmdBin($request->getGlueType());
         $executorTimeout = $request->getExecutorTimeout();
         $process = new Process([$bin, $filePath, $request->getExecutorParams(), $request->getBroadcastIndex(), $request->getBroadcastTotal()], timeout: $executorTimeout > 0 ? $executorTimeout : null);
         try {
+            $this->jobExecutorProcess->prepareJobFileInfo($request);
             $process->start();
             $request->setExtension('process', $process);
-            $this->jobExecutorProcess->putJobFileInfo($process->getPid(), $request);
+            $pid = $process->getPid();
+            // 短脚本可能已快速退出，getPid() 为 null 时交给 wait() 获取真实退出状态
+            if ($pid !== null && ! $this->jobExecutorProcess->updateJobFilePid($request, $pid)) {
+                throw new XxlJobException('The script job has been superseded by a new logId before its pid was published.');
+            }
             $process->wait(function ($type, $buffer): void {
                 $buffer = trim($buffer);
                 if ($type === Process::ERR) {
@@ -80,11 +105,8 @@ class ScriptHandler extends AbstractGlueHandler
             }
             throw $throwable;
         } finally {
-            try {
-                $this->jobExecutorProcess->removeJobFileInfo($request->getJobId(), $request->getLogId());
-            } finally {
-                JobRunContent::remove($request->getJobId(), $request->getLogId());
-            }
+            // JobRunContent 由外层 AbstractJobExecutor::execute() 在回调和 AfterJobRun 完成后统一清理
+            $this->jobExecutorProcess->removeJobFileInfo($request->getJobId(), $request->getLogId());
         }
     }
 

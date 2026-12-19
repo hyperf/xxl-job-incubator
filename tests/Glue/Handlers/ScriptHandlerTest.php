@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace HyperfTest\XxlJob\Glue\Handlers;
 
 use Hyperf\Contract\StdoutLoggerInterface;
+use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Glue\Handlers\ScriptHandler;
 use Hyperf\XxlJob\Handler\JobHandlerManager;
@@ -20,9 +21,12 @@ use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Service\Executor\JobExecutorCoroutine;
 use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
+use Hyperf\XxlJob\Service\Executor\JobRunContent;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
+use ReflectionClass;
 
 /**
  * @internal
@@ -41,13 +45,22 @@ class ScriptHandlerTest extends TestCase
     protected function tearDown(): void
     {
         m::close();
-        foreach (glob($this->directory . '/glue_scripts/*') ?: [] as $file) {
-            unlink($file);
+        $ref = new ReflectionClass(JobRunContent::class);
+        foreach (['content', 'channels'] as $name) {
+            $property = $ref->getProperty($name);
+            $property->setAccessible(true);
+            $property->setValue(null, []);
         }
-        if (is_dir($this->directory . '/glue_scripts')) {
-            rmdir($this->directory . '/glue_scripts');
-        }
-        rmdir($this->directory);
+        $remove = function (string $path) use (&$remove): void {
+            if (! is_dir($path)) {
+                return;
+            }
+            foreach (glob($path . '/{*,.[!.]*,..?*}', GLOB_BRACE) ?: [] as $file) {
+                is_dir($file) ? $remove($file) : unlink($file);
+            }
+            rmdir($path);
+        };
+        $remove($this->directory);
     }
 
     public function testConcurrentGlueTypesDoNotPolluteEachOther(): void
@@ -86,6 +99,52 @@ class ScriptHandlerTest extends TestCase
         self::assertTrue(str_ends_with($handler->commands[0][0], '1-1000.sh'));
         self::assertSame('GLUE_PYTHON', $handler->commands[1][1]);
         self::assertTrue(str_ends_with($handler->commands[1][0], '2-1000.py'));
+    }
+
+    public function testFastScriptKeepsJobRunContentUntilCallbackCompletes(): void
+    {
+        $config = new Config();
+        $config->setLogFileDir($this->directory . '/logs');
+        $stdoutLogger = m::mock(StdoutLoggerInterface::class)->shouldIgnoreMissing();
+        $jobLogger = m::mock(JobExecutorLoggerInterface::class)->shouldIgnoreMissing();
+        $eventDispatcher = m::mock(EventDispatcherInterface::class);
+        $eventDispatcher->shouldReceive('dispatch')->twice()->andReturnUsing(static fn (object $event): object => $event);
+
+        $jobRunStillRegisteredDuringCallback = false;
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldReceive('callback')
+            ->once()
+            ->with(101, 123456)
+            ->andReturnUsing(static function () use (&$jobRunStillRegisteredDuringCallback) {
+                $jobRunStillRegisteredDuringCallback = JobRunContent::has(1);
+                return null;
+            });
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $processExecutor = new JobExecutorProcess($container, $stdoutLogger, $apiRequest, $jobLogger, $config, $eventDispatcher);
+        $coroutineExecutor = new JobExecutorCoroutine($container, $stdoutLogger, $apiRequest, $jobLogger, $config, $eventDispatcher);
+        $handler = new class($container, m::mock(JobHandlerManager::class), $jobLogger, $stdoutLogger, $processExecutor, $coroutineExecutor) extends ScriptHandler {
+            public function runScriptSync(string $filePath, RunRequest $request): void
+            {
+                $this->writeScriptAtomically($filePath, $request->getGlueSource());
+                $this->executeCmd($filePath, $request);
+            }
+        };
+
+        $request = $this->createRunRequest(1, 101, 'GLUE_SHELL');
+        $scriptPath = $this->directory . '/glue_scripts/1-1000.sh';
+        JobRunContent::setJobId(1, $request);
+
+        $coroutineExecutor->execute($request, static function (RunRequest $request) use ($handler, $scriptPath): void {
+            $handler->runScriptSync($scriptPath, $request);
+        });
+
+        self::assertTrue($jobRunStillRegisteredDuringCallback);
+        self::assertFalse(JobRunContent::has(1));
+        self::assertFileExists($scriptPath);
+        self::assertSame('echo test', file_get_contents($scriptPath));
+        self::assertFileDoesNotExist($this->directory . '/logs/jobId_1.info');
     }
 
     private function createRunRequest(int $jobId, int $logId, string $glueType): RunRequest

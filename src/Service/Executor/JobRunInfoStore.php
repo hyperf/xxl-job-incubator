@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Service\Executor;
 
+use Hyperf\Coroutine\Coroutine;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Requests\RunRequest;
@@ -148,7 +149,7 @@ class JobRunInfoStore
 
     public function getFilePath(int $jobId): string
     {
-        return $this->config->getLogFileDir() . sprintf('jobId_%s.info', $jobId);
+        return rtrim($this->config->getLogFileDir(), '/\\') . DIRECTORY_SEPARATOR . sprintf('jobId_%s.info', $jobId);
     }
 
     protected function writeUnlocked(int $jobId, array $info): void
@@ -191,8 +192,13 @@ class JobRunInfoStore
             throw new XxlJobException(sprintf('Failed to open XXL-JOB run info lock for JobId:%s.', $jobId));
         }
         try {
-            if (! flock($handle, LOCK_EX)) {
-                throw new XxlJobException(sprintf('Failed to lock XXL-JOB run info for JobId:%s.', $jobId));
+            $deadline = microtime(true) + 15;
+            while (! flock($handle, LOCK_EX | LOCK_NB)) {
+                if (microtime(true) >= $deadline) {
+                    throw new XxlJobException(sprintf('Timed out locking XXL-JOB run info for JobId:%s.', $jobId));
+                }
+                // 非阻塞锁加协程睡眠，避免跨进程竞争时阻塞 Swoole worker/dispatcher
+                Coroutine::sleep(0.01);
             }
             try {
                 // 替换、核对 logId 后删除必须共用一把锁，否则存在 TOCTOU 窗口
