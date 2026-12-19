@@ -18,6 +18,8 @@ use Hyperf\Framework\Event\OnShutdown;
 use Hyperf\Server\Event\CoroutineServerStop;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Support\AdminResponse;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
@@ -76,14 +78,11 @@ class OnShutdownListener implements ListenerInterface
 
     protected function isRemoveSuccess(ResponseInterface $response): bool
     {
-        if ($response->getStatusCode() !== 200) {
+        try {
+            AdminResponse::decode($response, 'XXL-JOB registryRemove');
+            return true;
+        } catch (XxlJobException) {
             return false;
         }
-        $content = trim((string) $response->getBody());
-        if ($content === '') {
-            return false;
-        }
-        $result = json_decode($content, true);
-        return is_array($result) && (int) ($result['code'] ?? 0) === 200;
     }
 }

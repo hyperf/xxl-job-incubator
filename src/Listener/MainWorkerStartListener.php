@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Listener;
 
-use Hyperf\Codec\Json;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Coordinator\Constants;
 use Hyperf\Coordinator\CoordinatorManager;
@@ -22,8 +21,8 @@ use Hyperf\Framework\Event\MainWorkerStart;
 use Hyperf\Server\Event\MainCoroutineServerStart;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
-use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Logger\JobExecutorFileLogger;
+use Hyperf\XxlJob\Support\AdminResponse;
 use Throwable;
 
 class MainWorkerStartListener implements ListenerInterface
@@ -76,11 +75,10 @@ class MainWorkerStartListener implements ListenerInterface
     protected function cleanupExpiredFiles(int $logRetentionDays): void
     {
         try {
-            $logDir = $this->xxlConfig->getLogFileDir();
-            if ($logDir === '') {
+            $normalizedLogDir = $this->xxlConfig->getNormalizedLogFileDir();
+            if ($normalizedLogDir === '') {
                 return;
             }
-            $normalizedLogDir = rtrim($logDir, '/\\') . DIRECTORY_SEPARATOR;
             $this->logger->info('XXL-JOB delete expired files, log retention days : ' . $logRetentionDays);
             $logFiles = glob($normalizedLogDir . '{*.log,*.callback}', GLOB_BRACE) ?: [];
             $scriptDir = dirname($normalizedLogDir) . DIRECTORY_SEPARATOR . 'glue_scripts' . DIRECTORY_SEPARATOR;
@@ -136,25 +134,17 @@ class MainWorkerStartListener implements ListenerInterface
             }
         }
         // 让出调度给 CoroutineServerStart / $server->start()；若启动失败触发 WORKER_EXIT 则直接放弃注册
-        if ($this->initialRegisterDelay > 0) {
-            return ! CoordinatorManager::until(Constants::WORKER_EXIT)->yield($this->initialRegisterDelay);
-        }
-        return ! CoordinatorManager::until(Constants::WORKER_EXIT)->isClosing();
+        return ! CoordinatorManager::until(Constants::WORKER_EXIT)->yield($this->initialRegisterDelay);
     }
 
     protected function registerOnce(string $appName, string $url, bool $isFirstRegister): void
     {
         $response = $this->apiRequest->registry($appName, $url);
-        $result = Json::decode((string) $response->getBody());
-        if (is_array($result) && (int) ($result['code'] ?? 0) === 200) {
-            if ($isFirstRegister) {
-                $this->logger->info(sprintf('Register XXL-JOB app name [%s] is successful', $appName));
-            } else {
-                $this->logger->debug('XXL-JOB Executor heartbeat is successful');
-            }
-            return;
+        AdminResponse::decode($response, 'XXL-JOB registry');
+        if ($isFirstRegister) {
+            $this->logger->info(sprintf('Register XXL-JOB app name [%s] is successful', $appName));
+        } else {
+            $this->logger->debug('XXL-JOB Executor heartbeat is successful');
         }
-        $msg = is_array($result) ? (string) ($result['msg'] ?? '') : '';
-        throw new XxlJobException($msg !== '' ? $msg : 'Unexpected registry response from XXL-JOB admin.');
     }
 }

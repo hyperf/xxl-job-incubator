@@ -220,7 +220,7 @@ class MainWorkerStartListenerTest extends TestCase
         );
 
         $this->expectException(XxlJobException::class);
-        $this->expectExceptionMessage('Unexpected registry response');
+        $this->expectExceptionMessage('code 500');
         (new ClassInvoker($listener))->registerOnce('demo', 'http://127.0.0.1:9501/', true);
     }
 }

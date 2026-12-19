@@ -16,7 +16,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
 use Hyperf\XxlJob\Config;
-use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Support\AdminResponse;
 use Psr\Http\Message\ResponseInterface;
 
 class ApiRequest
@@ -142,30 +142,8 @@ class ApiRequest
         $response = $this->request('POST', '/api/callback', [
             RequestOptions::JSON => ['callbackList' => $items],
         ]);
-        $this->assertCallbackResponse($response);
+        AdminResponse::decode($response, 'XXL-JOB callback');
         return $response;
-    }
-
-    protected function assertCallbackResponse(ResponseInterface $response): void
-    {
-        $statusCode = $response->getStatusCode();
-        if ($statusCode >= 400) {
-            throw new XxlJobException(sprintf('XXL-JOB callback failed with HTTP status %d.', $statusCode));
-        }
-        $content = trim((string) $response->getBody());
-        if ($content === '') {
-            throw new XxlJobException('XXL-JOB callback returned an empty response.');
-        }
-        $result = json_decode($content, true);
-        if (! is_array($result)) {
-            throw new XxlJobException(sprintf('XXL-JOB callback returned invalid JSON: %s', mb_substr($content, 0, 200)));
-        }
-        // admin 业务失败和限流（500/502）也会返回 HTTP 200，必须校验 code 避免误标 done
-        $code = (int) ($result['code'] ?? 0);
-        if ($code !== 200) {
-            $message = (string) ($result['msg'] ?? '');
-            throw new XxlJobException(sprintf('XXL-JOB callback failed with code %d: %s', $code, $message));
-        }
     }
 
     protected function callbackGuard(): JobCallbackGuard
