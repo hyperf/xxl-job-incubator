@@ -16,6 +16,7 @@ use Hyperf\Contract\ConfigInterface;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\ConfigFactory;
+use Hyperf\XxlJob\Exception\XxlJobException;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -238,6 +239,7 @@ class ConfigFactoryTest extends TestCase
         $dir = sys_get_temp_dir() . '/xxl_job_cfg_' . uniqid('', true);
         try {
             $container = $this->createContainer([
+                'xxl_job.enable' => true,
                 'xxl_job.access_token' => 'tok123',
                 'xxl_job.admin_address' => 'http://127.0.0.1:8080',
                 'xxl_job.file_logger.dir' => $dir,
@@ -250,6 +252,51 @@ class ConfigFactoryTest extends TestCase
         } finally {
             if (is_dir($dir)) {
                 rmdir($dir);
+            }
+        }
+    }
+
+    public function testInvokeThrowsWhenEnabledLogDirCreationFails(): void
+    {
+        $blockingFile = tempnam(sys_get_temp_dir(), 'xxl_job_block_');
+        self::assertNotFalse($blockingFile);
+        try {
+            $container = $this->createContainer([
+                'xxl_job.enable' => true,
+                'xxl_job.access_token' => 'tok123',
+                'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+                'xxl_job.file_logger.dir' => $blockingFile . '/nested_logs',
+            ]);
+
+            $this->expectException(XxlJobException::class);
+            $this->expectExceptionMessage('Failed to create XXL-JOB log directory');
+            (new ConfigFactory())($container);
+        } finally {
+            if (is_file($blockingFile)) {
+                unlink($blockingFile);
+            }
+        }
+    }
+
+    public function testInvokeSkipsLogDirCreationWhenDisabled(): void
+    {
+        $blockingFile = tempnam(sys_get_temp_dir(), 'xxl_job_block_');
+        self::assertNotFalse($blockingFile);
+        try {
+            $container = $this->createContainer([
+                'xxl_job.enable' => false,
+                'xxl_job.access_token' => 'tok123',
+                'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+                'xxl_job.file_logger.dir' => $blockingFile . '/nested_logs',
+            ]);
+
+            $config = (new ConfigFactory())($container);
+
+            self::assertFalse($config->isEnable());
+            self::assertSame($blockingFile . '/nested_logs' . DIRECTORY_SEPARATOR, $config->getLogFileDir());
+        } finally {
+            if (is_file($blockingFile)) {
+                unlink($blockingFile);
             }
         }
     }
