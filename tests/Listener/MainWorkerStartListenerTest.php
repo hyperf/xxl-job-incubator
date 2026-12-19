@@ -45,6 +45,7 @@ class MainWorkerStartListenerTest extends TestCase
     protected function tearDown(): void
     {
         m::close();
+        CoordinatorManager::clear(Constants::WORKER_START);
         CoordinatorManager::clear(Constants::WORKER_EXIT);
         $remove = function (string $path) use (&$remove): void {
             if (! is_dir($path)) {
@@ -96,6 +97,87 @@ class MainWorkerStartListenerTest extends TestCase
         self::assertFileExists($freshScript);
     }
 
+    public function testRegisterHeartbeatWaitsForWorkerStartBeforeRegistering(): void
+    {
+        $config = new Config();
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('info')->once();
+
+        $registered = false;
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldReceive('registry')
+            ->once()
+            ->andReturnUsing(static function () use (&$registered) {
+                $registered = true;
+                return new Response(200, [], '{"code":200}');
+            });
+
+        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+            protected float $initialRegisterDelay = 0.02;
+        };
+
+        (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
+        Coroutine::sleep(0.15);
+        // WORKER_START 未放行前绝不能提前注册
+        self::assertFalse($registered);
+
+        CoordinatorManager::until(Constants::WORKER_START)->resume();
+        Coroutine::sleep(0.15);
+        self::assertTrue($registered);
+
+        CoordinatorManager::until(Constants::WORKER_EXIT)->resume();
+        Coroutine::sleep(0.05);
+    }
+
+    public function testRegisterHeartbeatAbortsWhenWorkerExitsDuringStartupDelay(): void
+    {
+        $config = new Config();
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldNotReceive('info');
+        $logger->shouldNotReceive('error');
+
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldNotReceive('registry');
+
+        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+            protected float $initialRegisterDelay = 0.5;
+        };
+
+        (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
+        CoordinatorManager::until(Constants::WORKER_START)->resume();
+        Coroutine::sleep(0.02);
+        // 模拟 CoroutineServerStart / $server->start() 失败触发停服
+        CoordinatorManager::until(Constants::WORKER_EXIT)->resume();
+        Coroutine::sleep(0.05);
+
+        $this->addToAssertionCount(1);
+    }
+
+    public function testRegisterHeartbeatAbortsWhenWorkerExitsBeforeWorkerStart(): void
+    {
+        $config = new Config();
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldNotReceive('info');
+        $logger->shouldNotReceive('error');
+
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldNotReceive('registry');
+
+        $listener = new MainWorkerStartListener(
+            $config,
+            $logger,
+            $apiRequest,
+            m::mock(JobExecutorFileLogger::class),
+        );
+
+        (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
+        Coroutine::sleep(0.02);
+        CoordinatorManager::until(Constants::WORKER_EXIT)->resume();
+        Coroutine::sleep(0.15);
+
+        $this->addToAssertionCount(1);
+    }
+
     public function testRegisterHeartbeatExitsOnWorkerExitAfterFailure(): void
     {
         $config = new Config();
@@ -107,14 +189,12 @@ class MainWorkerStartListenerTest extends TestCase
             ->once()
             ->andThrow(new RuntimeException('admin down'));
 
-        $listener = new MainWorkerStartListener(
-            $config,
-            $logger,
-            $apiRequest,
-            m::mock(JobExecutorFileLogger::class),
-        );
+        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+            protected float $initialRegisterDelay = 0.01;
+        };
 
         $startedAt = microtime(true);
+        CoordinatorManager::until(Constants::WORKER_START)->resume();
         (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
         Coroutine::sleep(0.05);
         CoordinatorManager::until(Constants::WORKER_EXIT)->resume();

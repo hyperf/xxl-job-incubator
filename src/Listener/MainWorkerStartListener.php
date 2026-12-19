@@ -28,6 +28,11 @@ use Throwable;
 
 class MainWorkerStartListener implements ListenerInterface
 {
+    /**
+     * WORKER_START 放行后的短暂就绪等待（秒），用于让协程风格服务先进入 $server->start() 监听循环。
+     */
+    protected float $initialRegisterDelay = 0.5;
+
     public function __construct(
         protected Config $xxlConfig,
         protected StdoutLoggerInterface $logger,
@@ -104,6 +109,9 @@ class MainWorkerStartListener implements ListenerInterface
         $interval = max(1, $heartbeat);
         $isFirstRegister = true;
         Coroutine::create(function () use ($appName, $url, $interval, &$isFirstRegister) {
+            if (! $this->waitUntilServerReady()) {
+                return;
+            }
             while (true) {
                 try {
                     $this->registerOnce($appName, $url, $isFirstRegister);
@@ -117,6 +125,21 @@ class MainWorkerStartListener implements ListenerInterface
                 }
             }
         });
+    }
+
+    protected function waitUntilServerReady(): bool
+    {
+        // 等待所有 MainWorkerStart / AfterWorkerStart 监听器完成并放行 WORKER_START，避免服务未就绪即注册
+        while (! CoordinatorManager::until(Constants::WORKER_START)->yield(0.1)) {
+            if (CoordinatorManager::until(Constants::WORKER_EXIT)->isClosing()) {
+                return false;
+            }
+        }
+        // 让出调度给 CoroutineServerStart / $server->start()；若启动失败触发 WORKER_EXIT 则直接放弃注册
+        if ($this->initialRegisterDelay > 0) {
+            return ! CoordinatorManager::until(Constants::WORKER_EXIT)->yield($this->initialRegisterDelay);
+        }
+        return ! CoordinatorManager::until(Constants::WORKER_EXIT)->isClosing();
     }
 
     protected function registerOnce(string $appName, string $url, bool $isFirstRegister): void
