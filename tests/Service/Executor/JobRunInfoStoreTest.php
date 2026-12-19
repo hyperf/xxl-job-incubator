@@ -111,6 +111,9 @@ class JobRunInfoStoreTest extends TestCase
 
     public function testRemoteProcessKillUsesSharedPid(): void
     {
+        if (! is_dir('/proc')) {
+            $this->markTestSkipped('Remote process identity verification requires Linux /proc.');
+        }
         $process = new Process([PHP_BINARY, '-r', 'sleep(30);']);
         $process->start();
         try {
