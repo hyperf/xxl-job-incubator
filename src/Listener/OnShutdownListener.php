@@ -19,6 +19,8 @@ use Hyperf\Server\Event\CoroutineServerStop;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ResponseInterface;
+use Throwable;
 
 class OnShutdownListener implements ListenerInterface
 {
@@ -55,11 +57,33 @@ class OnShutdownListener implements ListenerInterface
         if (! $this->xxlConfig->isEnable()) {
             return;
         }
-        $response = $this->container->get(ApiRequest::class)->registryRemove($this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl());
-        if ($response->getStatusCode() === 200) {
-            $this->logger->info(sprintf('Remove the XXL-JOB app name: %s url:%s is successful', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
-        } else {
-            $this->logger->error(sprintf('Failed to remove the XXL-JOB app name:%s url:%s', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
+        try {
+            $response = $this->container->get(ApiRequest::class)->registryRemove($this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl());
+            if ($this->isRemoveSuccess($response)) {
+                $this->logger->info(sprintf('Remove the XXL-JOB app name: %s url:%s is successful', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
+            } else {
+                $this->logger->error(sprintf('Failed to remove the XXL-JOB app name:%s url:%s', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
+            }
+        } catch (Throwable $throwable) {
+            $this->logger->error(sprintf(
+                'Failed to remove the XXL-JOB app name:%s url:%s with message: %s',
+                $this->xxlConfig->getAppName(),
+                $this->xxlConfig->getClientUrl(),
+                $throwable->getMessage()
+            ));
         }
+    }
+
+    protected function isRemoveSuccess(ResponseInterface $response): bool
+    {
+        if ($response->getStatusCode() !== 200) {
+            return false;
+        }
+        $content = trim((string) $response->getBody());
+        if ($content === '') {
+            return true;
+        }
+        $result = json_decode($content, true);
+        return is_array($result) && (int) ($result['code'] ?? 0) === 200;
     }
 }

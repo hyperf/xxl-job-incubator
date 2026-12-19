@@ -26,8 +26,6 @@ use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Logger\JobExecutorFileLogger;
 use Throwable;
 
-use function Hyperf\Support\retry;
-
 class MainWorkerStartListener implements ListenerInterface
 {
     public function __construct(
@@ -62,52 +60,78 @@ class MainWorkerStartListener implements ListenerInterface
         }
         Coroutine::create(function () use ($logRetentionDays) {
             while (true) {
+                $this->cleanupExpiredFiles($logRetentionDays);
                 if (CoordinatorManager::until(Constants::WORKER_EXIT)->yield(24 * 3600)) {
                     break;
-                }
-                try {
-                    $this->logger->info('XXL-JOB delete expired files, log retention days : ' . $logRetentionDays);
-                    $logFiles = glob($this->xxlConfig->getLogFileDir() . '{*.log,*.callback}', GLOB_BRACE) ?: [];
-                    foreach ($logFiles as $file) {
-                        if (time() - filectime($file) > $logRetentionDays * 24 * 3600) {
-                            is_writable($file) && unlink($file);
-                        }
-                    }
-                } catch (Throwable $throwable) {
-                    $this->logger->error($throwable);
                 }
             }
         });
     }
 
+    protected function cleanupExpiredFiles(int $logRetentionDays): void
+    {
+        try {
+            $logDir = $this->xxlConfig->getLogFileDir();
+            if ($logDir === '') {
+                return;
+            }
+            $normalizedLogDir = rtrim($logDir, '/\\') . DIRECTORY_SEPARATOR;
+            $this->logger->info('XXL-JOB delete expired files, log retention days : ' . $logRetentionDays);
+            $logFiles = glob($normalizedLogDir . '{*.log,*.callback}', GLOB_BRACE) ?: [];
+            $scriptDir = dirname($normalizedLogDir) . DIRECTORY_SEPARATOR . 'glue_scripts' . DIRECTORY_SEPARATOR;
+            $scriptFiles = is_dir($scriptDir) ? (glob($scriptDir . '*') ?: []) : [];
+
+            $cutoff = time() - $logRetentionDays * 24 * 3600;
+            foreach (array_merge($logFiles, $scriptFiles) as $file) {
+                if (! is_file($file)) {
+                    continue;
+                }
+                $timestamp = @filemtime($file);
+                if ($timestamp === false) {
+                    $timestamp = @filectime($file);
+                }
+                if ($timestamp !== false && $timestamp < $cutoff && is_writable($file)) {
+                    @unlink($file);
+                }
+            }
+        } catch (Throwable $throwable) {
+            $this->logger->error($throwable);
+        }
+    }
+
     protected function registerHeartbeat(string $appName, string $url, int $heartbeat): void
     {
+        $interval = max(1, $heartbeat);
         $isFirstRegister = true;
-        Coroutine::create(function () use ($appName, $url, $heartbeat, $isFirstRegister) {
-            retry(INF, function () use ($appName, $url, $heartbeat, $isFirstRegister) {
-                while (true) {
-                    if (! $isFirstRegister && CoordinatorManager::until(Constants::WORKER_EXIT)->yield($heartbeat)) {
-                        break;
-                    }
-                    try {
-                        $response = $this->apiRequest->registry($appName, $url);
-                        $result = Json::decode((string) $response->getBody());
-                        if ($result['code'] == 200) {
-                            if ($isFirstRegister) {
-                                $this->logger->info(sprintf('Register XXL-JOB app name [%s] is successful', $appName));
-                            } else {
-                                $this->logger->debug('XXL-JOB Executor heartbeat is successful');
-                            }
-                            $isFirstRegister = false;
-                        } else {
-                            throw new XxlJobException($result['msg']);
-                        }
-                    } catch (Throwable $throwable) {
-                        $this->logger->error(sprintf('Failed to register XXL-JOB executor with message: %s', $throwable->getMessage()));
-                        throw $throwable;
-                    }
+        Coroutine::create(function () use ($appName, $url, $interval, &$isFirstRegister) {
+            while (true) {
+                try {
+                    $this->registerOnce($appName, $url, $isFirstRegister);
+                    $isFirstRegister = false;
+                } catch (Throwable $throwable) {
+                    $this->logger->error(sprintf('Failed to register XXL-JOB executor with message: %s', $throwable->getMessage()));
                 }
-            }, $heartbeat * 1000);
+                // 无论成功还是失败重试，均通过 WORKER_EXIT 协调器等待，确保停服时立即退出
+                if (CoordinatorManager::until(Constants::WORKER_EXIT)->yield($interval)) {
+                    break;
+                }
+            }
         });
+    }
+
+    protected function registerOnce(string $appName, string $url, bool $isFirstRegister): void
+    {
+        $response = $this->apiRequest->registry($appName, $url);
+        $result = Json::decode((string) $response->getBody());
+        if (is_array($result) && (int) ($result['code'] ?? 0) === 200) {
+            if ($isFirstRegister) {
+                $this->logger->info(sprintf('Register XXL-JOB app name [%s] is successful', $appName));
+            } else {
+                $this->logger->debug('XXL-JOB Executor heartbeat is successful');
+            }
+            return;
+        }
+        $msg = is_array($result) ? (string) ($result['msg'] ?? '') : '';
+        throw new XxlJobException($msg !== '' ? $msg : 'Unexpected registry response from XXL-JOB admin.');
     }
 }

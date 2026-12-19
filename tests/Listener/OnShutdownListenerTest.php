@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace HyperfTest\XxlJob\Listener;
 
+use GuzzleHttp\Psr7\Response;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Framework\Event\OnShutdown;
 use Hyperf\Server\Event\CoroutineServerStop;
@@ -22,6 +23,7 @@ use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
 use Swoole\Server;
 
 /**
@@ -77,8 +79,7 @@ class OnShutdownListenerTest extends TestCase
         $config->setAppName('test-app');
         $config->setClientUrl('http://localhost:9501/test');
 
-        $response = m::mock(ResponseInterface::class);
-        $response->shouldReceive('getStatusCode')->andReturn(200);
+        $response = new Response(200, [], '{"code":200}');
 
         $apiRequest = m::mock(ApiRequest::class);
         // 注销只应被调用一次
@@ -121,6 +122,57 @@ class OnShutdownListenerTest extends TestCase
         $container->shouldReceive('get')->with(ApiRequest::class)->andReturn($apiRequest);
 
         $logger->shouldReceive('error')->once();
+
+        $listener = new OnShutdownListener($container);
+        $listener->process(new OnShutdown(m::mock(Server::class)));
+        $this->addToAssertionCount(1);
+    }
+
+    public function testProcessLogsErrorWhenBusinessCodeIsNot200(): void
+    {
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once();
+        $logger->shouldNotReceive('info');
+
+        $config = new Config();
+        $config->setEnable(true);
+        $config->setAppName('test-app');
+        $config->setClientUrl('http://localhost:9501/test');
+
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldReceive('registryRemove')
+            ->once()
+            ->andReturn(new Response(200, [], '{"code":500,"msg":"token invalid"}'));
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(ApiRequest::class)->andReturn($apiRequest);
+
+        $listener = new OnShutdownListener($container);
+        $listener->process(new OnShutdown(m::mock(Server::class)));
+        $this->addToAssertionCount(1);
+    }
+
+    public function testProcessCatchesNetworkExceptionDuringShutdown(): void
+    {
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once()->with(m::pattern('/admin unreachable/'));
+
+        $config = new Config();
+        $config->setEnable(true);
+        $config->setAppName('test-app');
+        $config->setClientUrl('http://localhost:9501/test');
+
+        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest->shouldReceive('registryRemove')
+            ->once()
+            ->andThrow(new RuntimeException('admin unreachable'));
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(ApiRequest::class)->andReturn($apiRequest);
 
         $listener = new OnShutdownListener($container);
         $listener->process(new OnShutdown(m::mock(Server::class)));
