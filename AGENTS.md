@@ -1,10 +1,10 @@
-# CLAUDE.md
+# AGENTS.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## 项目概述
 
-这是 **XXL-JOB** 的 PHP 版本任务执行器（Job Executor），专为 Hyperf 3.1 框架设计。作为 Hyperf 的子包发布（`hyperf/xxl-job-incubator`），命名空间为 `Hyperf\XxlJob\`。
+这是 **XXL-JOB** 的 PHP 版本任务执行器（Job Executor），专为 Hyperf 框架设计。作为 Hyperf 的子包发布（`hyperf/xxl-job-incubator`），命名空间为 `Hyperf\XxlJob\`。
 
 ## 常用命令
 
