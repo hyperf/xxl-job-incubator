@@ -16,6 +16,7 @@ use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessTreeKiller;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 /**
@@ -75,6 +76,44 @@ class ProcessTreeKillerTest extends TestCase
             self::assertNotNull($inspector->readStartTime($childPid));
 
             $killer->stopProcess($process);
+
+            self::assertFalse($process->isRunning());
+            self::assertNull($inspector->readStartTime($childPid));
+        } finally {
+            @unlink($pidFile);
+            if ($process->isRunning()) {
+                $process->stop();
+            }
+        }
+    }
+
+    public function testWaitProcessTimeoutKillsDescendantProcesses(): void
+    {
+        if (! is_dir('/proc')) {
+            $this->markTestSkipped('Process tree termination requires Linux /proc.');
+        }
+        $pidFile = sys_get_temp_dir() . '/xxl_job_wait_child_' . uniqid('', true);
+        $inspector = new ProcessInspector();
+        $killer = new ProcessTreeKiller($inspector, new RuntimeEnvironment(null));
+        $process = new Process(['bash', '-c', sprintf('sleep 30 & echo $! > %s; wait', escapeshellarg($pidFile))]);
+        $process->start();
+        try {
+            $deadline = microtime(true) + 3;
+            while (! is_file($pidFile) || trim((string) file_get_contents($pidFile)) === '') {
+                if (microtime(true) >= $deadline) {
+                    self::fail('Child process pid was not written in time.');
+                }
+                usleep(10000);
+            }
+            $childPid = (int) trim((string) file_get_contents($pidFile));
+            self::assertGreaterThan(0, $childPid);
+            self::assertNotNull($inspector->readStartTime($childPid));
+
+            try {
+                $killer->waitProcess($process, 0.5);
+                self::fail('waitProcess should throw ProcessTimedOutException on timeout.');
+            } catch (ProcessTimedOutException) {
+            }
 
             self::assertFalse($process->isRunning());
             self::assertNull($inspector->readStartTime($childPid));

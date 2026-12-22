@@ -12,7 +12,11 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Infrastructure\Os;
 
+use Hyperf\Coordinator\Coordinator;
+use Hyperf\Coroutine\Coroutine;
 use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
+use Symfony\Component\Process\Exception\ProcessSignaledException;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 /**
@@ -69,6 +73,41 @@ class ProcessTreeKiller
         $killer = new Process(['kill', '-9', ...$pids]);
         $killer->run();
         return $killer->isSuccessful();
+    }
+
+    /**
+     * 等待进程结束；超时先按进程树终止，避免 Symfony 原生超时只杀父进程导致孙进程被 init 接管。
+     */
+    public function waitProcess(Process $process, ?float $timeout = null, ?callable $callback = null): void
+    {
+        if ($timeout === null || $timeout <= 0) {
+            $process->wait($callback);
+            return;
+        }
+
+        $coordinator = new Coordinator();
+        $timedOut = false;
+        Coroutine::create(function () use ($process, $timeout, $coordinator, &$timedOut): void {
+            if ($coordinator->yield($timeout)) {
+                return;
+            }
+            $timedOut = true;
+            $this->killProcessTree($process, $process->getPid());
+        });
+
+        try {
+            $process->wait($callback);
+            if ($timedOut) {
+                throw new ProcessTimedOutException($process, ProcessTimedOutException::TYPE_GENERAL);
+            }
+        } catch (ProcessSignaledException $exception) {
+            if ($timedOut) {
+                throw new ProcessTimedOutException($process, ProcessTimedOutException::TYPE_GENERAL);
+            }
+            throw $exception;
+        } finally {
+            $coordinator->resume();
+        }
     }
 
     public function stopProcess(Process $process, float $timeout = 1.0): void

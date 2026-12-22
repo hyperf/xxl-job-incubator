@@ -137,15 +137,31 @@ class JobExecutorProcessExecutionTest extends TestCase
 
     public function testTimeoutCallbacksFailure(): void
     {
-        $this->config->setStartCommand([PHP_BINARY, '-r', 'sleep(3);']);
+        $pidFile = $this->directory . '/child.pid';
+        $code = sprintf(
+            '$p = proc_open(["sleep", "30"], [0 => ["file", "/dev/null", "r"], 1 => ["file", "/dev/null", "w"], 2 => ["file", "/dev/null", "w"]], $pipes); file_put_contents(%s, proc_get_status($p)["pid"]); sleep(30);',
+            var_export($pidFile, true),
+        );
+        $this->config->setStartCommand([PHP_BINARY, '-r', $code]);
         $this->callbackReporter->shouldReceive('failSafely')
             ->once()
             ->with(m::type(RunRequest::class), CallbackMessage::KILLED_RUNNING);
         $request = RunRequest::create(array_merge($this->createRunRequest()->jsonSerialize(), ['executorTimeout' => 1]));
         $this->registry->put($request);
+        $inspector = new ProcessInspector();
+        $childPid = 0;
+        try {
+            $this->createExecutor()->executeCommand($request);
+            $this->waitForCompletion();
 
-        $this->createExecutor()->executeCommand($request);
-        $this->waitForCompletion();
+            $childPid = (int) trim((string) file_get_contents($pidFile));
+            self::assertGreaterThan(0, $childPid);
+            self::assertNull($inspector->readStartTime($childPid), 'Timed-out process left a descendant process behind.');
+        } finally {
+            if ($childPid > 0 && $inspector->readStartTime($childPid) !== null) {
+                posix_kill($childPid, 9);
+            }
+        }
     }
 
     public function testKillPreservesKillMessageWithoutCompetingCallback(): void

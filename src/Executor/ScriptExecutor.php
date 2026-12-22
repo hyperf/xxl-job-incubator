@@ -176,7 +176,7 @@ class ScriptExecutor extends AbstractJobExecutor
     public function executeScriptProcess(RunRequest $request, array $command): void
     {
         $executorTimeout = $request->getExecutorTimeout();
-        $process = new Process($command, timeout: $executorTimeout > 0 ? $executorTimeout : null);
+        $process = new Process($command, timeout: null);
         $jobRun = $this->resolveCurrentJobRun($request);
         try {
             $this->runInfoStore->put($request, JobRunInfoStore::TYPE_SCRIPT);
@@ -189,7 +189,7 @@ class ScriptExecutor extends AbstractJobExecutor
             if ($pid !== null && ! $this->runInfoStore->updatePid($request, $pid)) {
                 throw new XxlJobException('The script job has been superseded by a new logId before its pid was published.');
             }
-            $process->wait(function ($type, $buffer): void {
+            $this->processTreeKiller->waitProcess($process, $executorTimeout > 0 ? (float) $executorTimeout : null, function ($type, $buffer): void {
                 $buffer = trim($buffer);
                 if ($type === Process::ERR) {
                     $this->jobExecutorLogger->error($buffer);

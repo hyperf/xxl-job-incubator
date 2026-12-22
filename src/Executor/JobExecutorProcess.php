@@ -178,7 +178,7 @@ class JobExecutorProcess extends AbstractJobExecutor
                 // 先发布请求再启动子进程，快速结束的子进程也不会读到旧 logId 或半截文件
                 $this->runInfoStore->put($request, JobRunInfoStore::TYPE_PROCESS);
                 $executorTimeout = $request->getExecutorTimeout();
-                $process = new Process($command, timeout: $executorTimeout > 0 ? $executorTimeout : null);
+                $process = new Process($command, timeout: null);
                 $process->start();
                 if ($jobRun !== null) {
                     $jobRun->process = $process;
@@ -188,7 +188,7 @@ class JobExecutorProcess extends AbstractJobExecutor
                 if ($pid !== null && ! $this->runInfoStore->updatePid($request, $pid)) {
                     throw new XxlJobException('The job has been superseded by a new logId before its pid was published.');
                 }
-                $process->wait();
+                $this->processTreeKiller->waitProcess($process, $executorTimeout > 0 ? (float) $executorTimeout : null);
                 if (! $process->isSuccessful()) {
                     $errorOutput = trim($process->getErrorOutput());
                     $failure = sprintf(

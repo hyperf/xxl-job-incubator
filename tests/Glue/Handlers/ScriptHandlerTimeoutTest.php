@@ -98,8 +98,9 @@ class ScriptHandlerTimeoutTest extends TestCase
             $store,
             new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
         );
+        $pidFile = $this->directory . '/child.pid';
         $script = $this->directory . '/sleep.sh';
-        file_put_contents($script, 'sleep 3');
+        file_put_contents($script, sprintf("sleep 30 &\necho \$! > %s\nwait\n", escapeshellarg($pidFile)));
         $request = RunRequest::create([
             'jobId' => 1,
             'logId' => 100,
@@ -108,12 +109,22 @@ class ScriptHandlerTimeoutTest extends TestCase
             'executorTimeout' => 1,
         ]);
         $registry->put($request);
+        $inspector = new ProcessInspector();
+        $childPid = 0;
+        try {
+            $executor->execute($request, static function (RunRequest $request) use ($executor, $script): void {
+                $executor->executeScriptProcess($request, ['bash', $script]);
+            });
 
-        $executor->execute($request, static function (RunRequest $request) use ($executor, $script): void {
-            $executor->executeScriptProcess($request, ['bash', $script]);
-        });
-
-        self::assertFalse($registry->has(1));
-        self::assertFileDoesNotExist($config->getLogFileDir() . 'jobId_1.info');
+            $childPid = (int) trim((string) file_get_contents($pidFile));
+            self::assertGreaterThan(0, $childPid);
+            self::assertNull($inspector->readStartTime($childPid), 'Timed-out script left a background child process behind.');
+            self::assertFalse($registry->has(1));
+            self::assertFileDoesNotExist($config->getLogFileDir() . 'jobId_1.info');
+        } finally {
+            if ($childPid > 0 && $inspector->readStartTime($childPid) !== null) {
+                posix_kill($childPid, 9);
+            }
+        }
     }
 }
