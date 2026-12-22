@@ -146,7 +146,7 @@ class ScriptExecutorTest extends TestCase
             $events,
             $this->registry,
             $store ?? $this->store,
-            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment()),
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
         );
     }
 }

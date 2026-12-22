@@ -16,6 +16,7 @@ use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessTreeKiller;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Process;
 
 /**
  * @internal
@@ -37,7 +38,7 @@ class ProcessTreeKillerTest extends TestCase
                 };
             }
         };
-        $killer = new ProcessTreeKiller($inspector, new RuntimeEnvironment());
+        $killer = new ProcessTreeKiller($inspector, new RuntimeEnvironment(null));
 
         self::assertSame(['400', '300', '201', '200'], $killer->descendantPids(100));
         self::assertSame([], $killer->descendantPids(0));
@@ -45,9 +46,43 @@ class ProcessTreeKillerTest extends TestCase
 
     public function testKillProcessTreeRejectsInvalidPid(): void
     {
-        $killer = new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment());
+        $killer = new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null));
 
         self::assertFalse($killer->killProcessTree(null, null));
         self::assertFalse($killer->killProcessTree(null, 0));
+    }
+
+    public function testStopProcessTerminatesDescendantProcesses(): void
+    {
+        if (! is_dir('/proc')) {
+            $this->markTestSkipped('Process tree termination requires Linux /proc.');
+        }
+        $pidFile = sys_get_temp_dir() . '/xxl_job_child_' . uniqid('', true);
+        $inspector = new ProcessInspector();
+        $killer = new ProcessTreeKiller($inspector, new RuntimeEnvironment(null));
+        $process = new Process(['bash', '-c', sprintf('sleep 30 & echo $! > %s; wait', escapeshellarg($pidFile))]);
+        $process->start();
+        try {
+            $deadline = microtime(true) + 3;
+            while (! is_file($pidFile) || trim((string) file_get_contents($pidFile)) === '') {
+                if (microtime(true) >= $deadline) {
+                    self::fail('Child process pid was not written in time.');
+                }
+                usleep(10000);
+            }
+            $childPid = (int) trim((string) file_get_contents($pidFile));
+            self::assertGreaterThan(0, $childPid);
+            self::assertNotNull($inspector->readStartTime($childPid));
+
+            $killer->stopProcess($process);
+
+            self::assertFalse($process->isRunning());
+            self::assertNull($inspector->readStartTime($childPid));
+        } finally {
+            @unlink($pidFile);
+            if ($process->isRunning()) {
+                $process->stop();
+            }
+        }
     }
 }

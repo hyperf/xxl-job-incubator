@@ -81,6 +81,10 @@ class JobExecutorCoroutine extends AbstractJobExecutor
             if ($info === []) {
                 return true;
             }
+            if ($logId > 0 && $info['logId'] !== $logId) {
+                // 终止旧 logId 时不能误伤共享文件里同 jobId 的新一代运行
+                return true;
+            }
             if ($info['executorType'] === JobRunInfoStore::TYPE_COROUTINE && ! $this->runInfoStore->isRun($info)) {
                 $this->runInfoStore->remove($jobId, $info['logId']);
                 return true;
@@ -88,6 +92,10 @@ class JobExecutorCoroutine extends AbstractJobExecutor
             // 其他 worker 不能使用文件里的 cid 取消本进程协程，必须明确报告终止失败
             $this->stdoutLogger->error(sprintf('XXL-JOB JobId:%s LogId:%s is not running in the current process.', $jobId, $logId));
             return false;
+        }
+        if ($logId > 0 && $jobRun->request->getLogId() !== $logId) {
+            // 终止旧 logId 时不能误伤同 jobId 已启动的新任务
+            return true;
         }
         $cid = $jobRun->coroutineId;
         if (! is_int($cid) || $cid <= 0) {

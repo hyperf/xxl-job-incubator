@@ -39,7 +39,7 @@ class ProcessTreeKiller
         $queue = [$ppid];
         while ($queue !== []) {
             $current = array_shift($queue);
-            foreach ($this->processInspector->findDirectChildPids($current) as $childPid) {
+            foreach ($this->processInspector->findDirectChildPids((int)$current) as $childPid) {
                 if (isset($visited[$childPid])) {
                     continue;
                 }
@@ -73,6 +73,18 @@ class ProcessTreeKiller
 
     public function stopProcess(Process $process, float $timeout = 1.0): void
     {
+        if (! $process->isRunning()) {
+            return;
+        }
+        if ($this->runtimeEnvironment->isWindows()) {
+            $process->stop($timeout);
+            return;
+        }
+        $pid = $process->getPid();
+        // 失败/超时回收也要按进程树终止，避免只杀父进程后后台孙进程被 init 接管继续运行
+        if (is_int($pid) && $pid > 0 && $this->killProcessTree($process, $pid)) {
+            return;
+        }
         if ($process->isRunning()) {
             $process->stop($timeout);
         }

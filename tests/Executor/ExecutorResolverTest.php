@@ -27,6 +27,7 @@ use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\ContainerInterface;
 
 /**
  * @internal
@@ -73,7 +74,7 @@ class ExecutorResolverTest extends TestCase
     public function testResolveExecutionModePrecedence(): void
     {
         $this->config->setExecutionMode(XxlJob::COROUTINE);
-        $env = new class extends RuntimeEnvironment {
+        $env = new class(null) extends RuntimeEnvironment {
             public function defaultExecutionMode(): string
             {
                 return XxlJob::PROCESS;
@@ -114,14 +115,17 @@ class ExecutorResolverTest extends TestCase
 
     private function createResolver(?RuntimeEnvironment $env = null): ExecutorResolver
     {
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(JobExecutorCoroutine::class)->andReturn($this->coroutineExecutor);
+        $container->shouldReceive('get')->with(JobExecutorProcess::class)->andReturn($this->processExecutor);
+        $container->shouldReceive('get')->with(ScriptExecutor::class)->andReturn($this->scriptExecutor);
+
         return new ExecutorResolver(
             $this->config,
-            $env ?? new RuntimeEnvironment(),
+            $env ?? new RuntimeEnvironment(null),
             $this->registry,
             $this->store,
-            $this->coroutineExecutor,
-            $this->processExecutor,
-            $this->scriptExecutor,
+            $container,
         );
     }
 }

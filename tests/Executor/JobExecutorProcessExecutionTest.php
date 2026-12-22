@@ -237,7 +237,7 @@ class JobExecutorProcessExecutionTest extends TestCase
             m::mock(EventDispatcherInterface::class),
             $this->registry,
             $this->store,
-            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment()),
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
         );
     }
 

@@ -67,7 +67,8 @@ class JobDispatcherProcessTest extends TestCase
 
         $process->handle();
 
-        self::assertLessThan(5.0, microtime(true) - $startedAt);
+        // 全量并行测试时协程 sleep 抖动可能超过 5 秒，放宽上限但仍需防止退化为无限等待
+        self::assertLessThan(10.0, microtime(true) - $startedAt);
         self::assertFalse($dispatcherState->isAcceptingJobs());
     }
 

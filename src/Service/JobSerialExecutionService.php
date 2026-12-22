@@ -55,14 +55,18 @@ class JobSerialExecutionService
     {
         // kill job
         if ($killJobId > 0) {
-            $this->sendKillMsg($killJobId);
-            $this->serialQueue->remove($killJobId);
-            $this->coverEarlyQueue->remove($killJobId);
             $running = $this->runningJobRegistry->get($killJobId);
             $logId = $running?->request->getLogId() ?? 0;
-            // 本地登记为空不代表其他 worker 没有运行任务，kill 必须继续查询共享运行信息
-            if ($this->jobKiller->kill($killJobId, $logId, CallbackMessage::STOP_BY_ADMIN) === false) {
-                throw new XxlJobException(sprintf('JobId:%s could not be killed in the target process.', $killJobId));
+            $requests = array_merge(
+                $this->serialQueue->drainAndRemove($killJobId),
+                $this->coverEarlyQueue->drainAndRemove($killJobId),
+            );
+            try {
+                if ($this->jobKiller->kill($killJobId, $logId, CallbackMessage::STOP_BY_ADMIN) === false) {
+                    throw new XxlJobException(sprintf('JobId:%s could not be killed in the target process.', $killJobId));
+                }
+            } finally {
+                $this->callbackReporter->failManySafely($requests, CallbackMessage::KILLED_IN_QUEUE);
             }
             return;
         }
@@ -295,17 +299,6 @@ class JobSerialExecutionService
         $this->runningJobRegistry->remove($runRequest->getJobId(), $runRequest->getLogId());
         // admin 不可达时只记录：回调失败不能反过来打断该 jobId 的串行队列
         $this->callbackReporter->failSafely($runRequest, $message);
-    }
-
-    protected function sendKillMsg(int $jobId): void
-    {
-        $requests = array_merge(
-            $this->serialQueue->drain($jobId),
-            $this->coverEarlyQueue->drain($jobId),
-        );
-        if ($requests !== []) {
-            $this->callbackReporter->failMany($requests, CallbackMessage::KILLED_IN_QUEUE);
-        }
     }
 
     protected function drainSerialQueue(int $jobId, string $message): void

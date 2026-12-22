@@ -208,7 +208,7 @@ class CallbackDeduplicationTest extends TestCase
             $this->createEventDispatcher(),
             $this->registry,
             $this->store,
-            new RuntimeEnvironment(),
+            new RuntimeEnvironment(null),
         );
         $request = $this->createRunRequest(1);
         $this->registry->put($request);
@@ -254,7 +254,7 @@ class CallbackDeduplicationTest extends TestCase
             $this->createEventDispatcher(),
             $this->registry,
             $this->store,
-            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment()),
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
         );
         $request = $this->createRunRequest(0);
         $this->registry->put($request);

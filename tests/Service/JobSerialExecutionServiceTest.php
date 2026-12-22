@@ -68,6 +68,9 @@ class JobSerialExecutionServiceTest extends TestCase
         $this->runInfoStore = new JobRunInfoStore(new RuntimePaths($config), new ProcessInspector());
         $this->dispatcherState = new DispatcherState();
         $this->stdoutLogger = m::mock(StdoutLoggerInterface::class);
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->with([], CallbackMessage::KILLED_IN_QUEUE)
+            ->byDefault();
     }
 
     protected function tearDown(): void
@@ -85,7 +88,9 @@ class JobSerialExecutionServiceTest extends TestCase
             ->with(99, 100, CallbackMessage::STOP_BY_ADMIN)
             ->once()
             ->andReturnTrue();
-        $this->callbackReporter->shouldNotReceive('failMany');
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([], CallbackMessage::KILLED_IN_QUEUE);
         $this->callbackReporter->shouldNotReceive('fail');
 
         $service->handle(killJobId: 99);
@@ -230,7 +235,7 @@ class JobSerialExecutionServiceTest extends TestCase
         $cover2 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 202);
         $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
         $this->getCoverEarlyQueue($service)->setChannel(1, $this->createChannelWithRequests([$cover1, $cover2]));
-        $this->callbackReporter->shouldReceive('failMany')
+        $this->callbackReporter->shouldReceive('failManySafely')
             ->once()
             ->with([$serialReq, $cover1, $cover2], CallbackMessage::KILLED_IN_QUEUE);
         $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
@@ -241,6 +246,51 @@ class JobSerialExecutionServiceTest extends TestCase
         self::assertTrue($this->getCoverEarlyQueue($service)->isEmpty());
     }
 
+    public function testKillTerminatesRunningJobBeforeNotifyingQueuedRequests(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $killed = false;
+        $this->jobKiller->shouldReceive('kill')
+            ->once()
+            ->with(1, 0, CallbackMessage::STOP_BY_ADMIN)
+            ->andReturnUsing(function () use (&$killed): bool {
+                $killed = true;
+                return true;
+            });
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->andReturnUsing(function (array $requests, string $message) use (&$killed, $service, $serialReq): void {
+                self::assertTrue($killed);
+                self::assertSame([$serialReq], $requests);
+                self::assertSame(CallbackMessage::KILLED_IN_QUEUE, $message);
+                self::assertTrue($this->getSerialQueue($service)->isEmpty());
+                self::assertTrue($this->getCoverEarlyQueue($service)->isEmpty());
+            });
+
+        $service->handle(killJobId: 1);
+        self::assertTrue($killed);
+    }
+
+    public function testKillFailureStillNotifiesQueuedRequests(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([$serialReq], CallbackMessage::KILLED_IN_QUEUE);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnFalse();
+
+        try {
+            $service->handle(killJobId: 1);
+            self::fail('Kill failure should be reported.');
+        } catch (XxlJobException $exception) {
+            self::assertStringContainsString('JobId:1 could not be killed', $exception->getMessage());
+        }
+    }
+
     public function testKillToleratesChannelPopRace(): void
     {
         $service = $this->createRealService();
@@ -248,7 +298,9 @@ class JobSerialExecutionServiceTest extends TestCase
         $channel->shouldReceive('isEmpty')->andReturnFalse();
         $channel->shouldReceive('pop')->andReturnFalse();
         $this->getSerialQueue($service)->setChannel(1, $channel);
-        $this->callbackReporter->shouldNotReceive('failMany');
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([], CallbackMessage::KILLED_IN_QUEUE);
         $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
 
         $service->handle(killJobId: 1);

@@ -119,7 +119,7 @@ XXL-JOB Admin 调度中心
 | `JobAdminService` | 调度中心任务管理 OpenAPI 客户端（3.5.0+）：add/update/remove/start/stop/trigger |
 | `JobAdminCommand` | CLI `xxl-job:job`：通过 action 调用任务管理 API |
 | `JobContext` | 协程上下文：存储当前 logId、RunRequest（基于 Hyperf Context） |
-| `JobRunContent` | 运行时任务追踪：记录正在运行的 jobId → 对应 RunRequest 映射 |
+| `RunningJobRegistry` | 运行时任务追踪：记录正在运行的 jobId → `JobRun`（RunRequest、协程/进程句柄） |
 
 ## 任务类型
 

@@ -96,7 +96,7 @@ class ScriptHandlerTimeoutTest extends TestCase
             $eventDispatcher,
             $registry,
             $store,
-            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment()),
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
         );
         $script = $this->directory . '/sleep.sh';
         file_put_contents($script, 'sleep 3');

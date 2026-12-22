@@ -25,7 +25,7 @@ use const DIRECTORY_SEPARATOR;
  */
 class RuntimeEnvironment
 {
-    public function __construct(protected ?ContainerInterface $container = null)
+    public function __construct(protected ?ContainerInterface $container)
     {
     }
 

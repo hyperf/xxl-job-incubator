@@ -87,6 +87,21 @@ final class SerialQueue
     }
 
     /**
+     * 取出当前代全部排队请求并立即摘除通道，避免排空让出协程期间新调度落入旧代。
+     *
+     * @return RunRequest[]
+     */
+    public function drainAndRemove(int $jobId): array
+    {
+        $channel = $this->channels[$jobId] ?? null;
+        $this->remove($jobId);
+        if (! $channel) {
+            return [];
+        }
+        return $this->drainChannel($channel);
+    }
+
+    /**
      * @return RunRequest[]
      */
     public function drainAll(): array

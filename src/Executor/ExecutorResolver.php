@@ -18,6 +18,7 @@ use Hyperf\XxlJob\Glue\GlueEnum;
 use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Hyperf\XxlJob\Runtime\RunningJobRegistry;
+use Psr\Container\ContainerInterface;
 
 /**
  * 唯一的执行器选择入口。
@@ -31,9 +32,7 @@ class ExecutorResolver
         protected RuntimeEnvironment $runtimeEnvironment,
         protected RunningJobRegistry $runningJobRegistry,
         protected JobRunInfoStore $runInfoStore,
-        protected JobExecutorCoroutine $coroutineExecutor,
-        protected JobExecutorProcess $processExecutor,
-        protected ScriptExecutor $scriptExecutor,
+        protected ContainerInterface $container,
     ) {
     }
 
@@ -52,8 +51,8 @@ class ExecutorResolver
     public function resolveForMode(string $executionMode): JobExecutorInterface
     {
         return $executionMode === XxlJob::PROCESS
-            ? $this->processExecutor
-            : $this->coroutineExecutor;
+            ? $this->processExecutor()
+            : $this->coroutineExecutor();
     }
 
     public function resolveForJob(int $jobId): ?JobExecutorInterface
@@ -61,9 +60,9 @@ class ExecutorResolver
         $info = $this->runInfoStore->get($jobId);
         if ($info !== []) {
             return match ($info['executorType']) {
-                JobRunInfoStore::TYPE_SCRIPT => $this->scriptExecutor,
-                JobRunInfoStore::TYPE_PROCESS => $this->processExecutor,
-                default => $this->coroutineExecutor,
+                JobRunInfoStore::TYPE_SCRIPT => $this->scriptExecutor(),
+                JobRunInfoStore::TYPE_PROCESS => $this->processExecutor(),
+                default => $this->coroutineExecutor(),
             };
         }
 
@@ -72,10 +71,27 @@ class ExecutorResolver
             return null;
         }
         if (GlueEnum::isExists($jobRun->request->getGlueType()) && GlueEnum::isScript($jobRun->request->getGlueType())) {
-            return $this->scriptExecutor;
+            return $this->scriptExecutor();
         }
         return $jobRun->process !== null
-            ? $this->processExecutor
-            : $this->coroutineExecutor;
+            ? $this->processExecutor()
+            : $this->coroutineExecutor();
+    }
+
+    // 执行器依赖 EventDispatcher，而监听器又依赖本解析器；构造期直接注入执行器会在
+    // EventDispatcher 初始化时形成循环依赖，因此按需从容器解析
+    protected function coroutineExecutor(): JobExecutorCoroutine
+    {
+        return $this->container->get(JobExecutorCoroutine::class);
+    }
+
+    protected function processExecutor(): JobExecutorProcess
+    {
+        return $this->container->get(JobExecutorProcess::class);
+    }
+
+    protected function scriptExecutor(): ScriptExecutor
+    {
+        return $this->container->get(ScriptExecutor::class);
     }
 }

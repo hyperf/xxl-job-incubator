@@ -86,6 +86,29 @@ class JobExecutorCoroutineTest extends TestCase
         self::assertFalse($executor->kill(1, 100, 'stop'));
     }
 
+    public function testKillWithOldLogIdDoesNotCancelCurrentRun(): void
+    {
+        $request = $this->createRunRequest();
+        $jobRun = $this->registry->put($request);
+        $jobRun->coroutineId = 123;
+        $this->stdoutLogger->shouldNotReceive('error');
+        $this->callbackReporter->shouldNotReceive('failSafely');
+        $executor = $this->createExecutor();
+
+        self::assertTrue($executor->kill(1, 99, 'stop'));
+        self::assertFalse($jobRun->isKillReported());
+    }
+
+    public function testKillWithOldLogIdIgnoresNewerSharedRunInfo(): void
+    {
+        $this->store->put($this->createRunRequest(), JobRunInfoStore::TYPE_COROUTINE);
+        $this->stdoutLogger->shouldNotReceive('error');
+        $executor = $this->createExecutor();
+
+        self::assertTrue($executor->kill(1, 99));
+        self::assertFileExists($this->store->getFilePath(1));
+    }
+
     public function testKillReportsFailureSafely(): void
     {
         $cid = Coroutine::create(static function (): void {
@@ -111,7 +134,7 @@ class JobExecutorCoroutineTest extends TestCase
         $request = $this->createRunRequest();
         $jobRun = $this->registry->put($request);
         $jobRun->coroutineId = 123;
-        $runtime = new class extends RuntimeEnvironment {
+        $runtime = new class(null) extends RuntimeEnvironment {
             public function supportsCoroutineCancel(): bool
             {
                 return true;
@@ -168,7 +191,7 @@ class JobExecutorCoroutineTest extends TestCase
         $this->callbackReporter->shouldReceive('failSafely')
             ->once()
             ->with(m::type(RunRequest::class), m::pattern('/kill failed/'));
-        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment()) extends JobExecutorCoroutine {
+        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment(null)) extends JobExecutorCoroutine {
             public function watch(RunRequest $request): void
             {
                 $this->watchTimeout($request);
@@ -191,7 +214,7 @@ class JobExecutorCoroutineTest extends TestCase
         $request = RunRequest::create(array_merge($this->createRunRequest()->jsonSerialize(), ['executorTimeout' => 1]));
         $this->registry->put($request);
         $killedMsg = null;
-        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment(), $killedMsg) extends JobExecutorCoroutine {
+        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment(null), $killedMsg) extends JobExecutorCoroutine {
             public function __construct(
                 ContainerInterface $c,
                 StdoutLoggerInterface $l,
@@ -234,7 +257,7 @@ class JobExecutorCoroutineTest extends TestCase
             m::mock(EventDispatcherInterface::class),
             $this->registry,
             $this->store,
-            $runtime ?? new RuntimeEnvironment(),
+            $runtime ?? new RuntimeEnvironment(null),
         );
     }
 

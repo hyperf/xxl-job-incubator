@@ -56,6 +56,20 @@ class CallbackReporterTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    public function testFailManySafelyLogsAndSwallowsException(): void
+    {
+        $api = m::mock(ApiRequest::class);
+        $api->shouldReceive('multipleCallback')->once()->andThrow(new RuntimeException('admin down'));
+        $logger = m::mock(StdoutLoggerInterface::class);
+        $logger->shouldReceive('error')->once()->with('admin down');
+        $reporter = new CallbackReporter($api, $logger);
+
+        $reporter->failManySafely([
+            RunRequest::create(['jobId' => 1, 'logId' => 10, 'logDateTime' => 1000]),
+        ], 'killed');
+        $this->addToAssertionCount(1);
+    }
+
     public function testFailManyConvertsRequestsAndSkipsEmpty(): void
     {
         $api = m::mock(ApiRequest::class);
