@@ -16,11 +16,12 @@ use Hyperf\Command\Command as HyperfCommand;
 use Hyperf\Di\Container;
 use Hyperf\XxlJob\Command\JobCommand;
 use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Executor\JobExecutorProcess;
 use Hyperf\XxlJob\Glue\Handlers\BeanCommandHandler;
 use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Logger\JobExecutorStdoutLogger;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
+use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -39,13 +40,13 @@ class JobCommandTest extends TestCase
 
     public function testJobIdRejectsDifferentLogId(): void
     {
-        $process = m::mock(JobExecutorProcess::class);
-        $process->shouldReceive('getJobFileInfo')->once()->with(1)->andReturn([
+        $store = m::mock(JobRunInfoStore::class);
+        $store->shouldReceive('get')->once()->with(1)->andReturn([
             'logId' => 200,
             'runRequest' => RunRequest::create(['jobId' => 1, 'logId' => 200]),
         ]);
         $container = m::mock(Container::class);
-        $container->shouldReceive('get')->once()->with(JobExecutorProcess::class)->andReturn($process);
+        $container->shouldReceive('get')->once()->with(JobRunInfoStore::class)->andReturn($store);
         $container->shouldNotReceive('get')->with(BeanCommandHandler::class);
         $command = $this->createCommand($container, 100);
 
@@ -59,13 +60,13 @@ class JobCommandTest extends TestCase
         $request = RunRequest::create(['jobId' => 1, 'logId' => 100]);
         $handler = m::mock(BeanCommandHandler::class);
         $handler->shouldReceive('handle')->once()->with($request);
-        $process = m::mock(JobExecutorProcess::class);
-        $process->shouldReceive('getJobFileInfo')->once()->with(1)->andReturn([
+        $store = m::mock(JobRunInfoStore::class);
+        $store->shouldReceive('get')->once()->with(1)->andReturn([
             'logId' => 100,
             'runRequest' => $request,
         ]);
         $container = m::mock(Container::class);
-        $container->shouldReceive('get')->once()->with(JobExecutorProcess::class)->andReturn($process);
+        $container->shouldReceive('get')->once()->with(JobRunInfoStore::class)->andReturn($store);
         $container->shouldReceive('get')->once()->with(BeanCommandHandler::class)->andReturn($handler);
         $command = $this->createCommand($container, 100);
 

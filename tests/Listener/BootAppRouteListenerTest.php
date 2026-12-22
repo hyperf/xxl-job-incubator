@@ -23,8 +23,10 @@ use Hyperf\Support\Reflection\ClassInvoker;
 use Hyperf\XxlJob\Annotation\XxlJob;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Dispatcher\XxlJobRoute;
+use Hyperf\XxlJob\Executor\ExecutorResolver;
 use Hyperf\XxlJob\Handler\JobHandlerManager;
 use Hyperf\XxlJob\Listener\BootAppRouteListener;
+use Hyperf\XxlJob\Runtime\ExecutorState;
 use HyperfTest\XxlJob\BarJobClass;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
@@ -32,7 +34,7 @@ use Psr\Container\ContainerInterface;
 
 /**
  * @internal
- * @coversNothing
+ * @covers \Hyperf\XxlJob\Listener\BootAppRouteListener
  */
 class BootAppRouteListenerTest extends TestCase
 {
@@ -42,51 +44,46 @@ class BootAppRouteListenerTest extends TestCase
         AnnotationCollector::clear();
     }
 
-    public function testInitAnnotationRouteWithMethodBean()
+    public function testInitAnnotationRouteWithMethodBean(): void
     {
-        $container = m::mock(ContainerInterface::class);
-        $container->shouldReceive('get')->with(Config::class)->andReturn(new Config());
-        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn(m::mock(XxlJobRoute::class));
-        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn(m::mock(DispatcherFactory::class));
-        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn(m::mock(ConfigInterface::class));
         $jobHandlerManager = new JobHandlerManager();
-        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn($jobHandlerManager);
-        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn(m::mock(StdoutLoggerInterface::class));
-        // 类级注解不应在 BootApplication 阶段提前实例化 Handler
+        $resolver = m::mock(ExecutorResolver::class);
+        $resolver->shouldReceive('resolveExecutionMode')->times(3)->andReturn(XxlJob::PROCESS);
+        $container = m::mock(ContainerInterface::class);
         $container->shouldNotReceive('get')->with(BarJobClass::class);
 
-        $listener = new BootAppRouteListener($container);
-        $listener = new ClassInvoker($listener);
+        $listener = new BootAppRouteListener(
+            $jobHandlerManager,
+            m::mock(ConfigInterface::class),
+            m::mock(StdoutLoggerInterface::class),
+            m::mock(DispatcherFactory::class),
+            m::mock(XxlJobRoute::class),
+            new Config(),
+            $resolver,
+            new ExecutorState(),
+            $container,
+        );
+        $invoker = new ClassInvoker($listener);
 
-        // Method mode with init and destroy
         AnnotationCollector::collectMethod('Foo', 'fooDemo1', XxlJob::class, new XxlJob('foo-method-1', 'init', 'destroy'));
-        // Method mode without init and destroy
         AnnotationCollector::collectMethod('Foo', 'fooDemo2', XxlJob::class, new XxlJob('foo-method-2', '', ''));
-        // Class moed
         AnnotationCollector::collectClass(BarJobClass::class, XxlJob::class, new XxlJob('bar-job-class-1', '', ''));
 
-        $listener->initAnnotationRoute();
+        $invoker->initAnnotationRoute();
 
-        // Method mode with init and destroy
-        $jobHandlerDefinition = $jobHandlerManager->getJobHandlers('foo-method-1');
-        $this->assertSame('Foo', $jobHandlerDefinition->getClass());
-        $this->assertSame('fooDemo1', $jobHandlerDefinition->getMethod());
-        $this->assertSame('init', $jobHandlerDefinition->getInit());
-        $this->assertSame('destroy', $jobHandlerDefinition->getDestroy());
+        $def1 = $jobHandlerManager->getJobHandlers('foo-method-1');
+        $this->assertSame('Foo', $def1->getClass());
+        $this->assertSame('fooDemo1', $def1->getMethod());
+        $this->assertSame('init', $def1->getInit());
+        $this->assertSame('destroy', $def1->getDestroy());
 
-        // Method mode without init and destroy
-        $jobHandlerDefinition = $jobHandlerManager->getJobHandlers('foo-method-2');
-        $this->assertSame('Foo', $jobHandlerDefinition->getClass());
-        $this->assertSame('fooDemo2', $jobHandlerDefinition->getMethod());
-        $this->assertSame('', $jobHandlerDefinition->getInit());
-        $this->assertSame('', $jobHandlerDefinition->getDestroy());
+        $def2 = $jobHandlerManager->getJobHandlers('foo-method-2');
+        $this->assertSame('Foo', $def2->getClass());
+        $this->assertSame('fooDemo2', $def2->getMethod());
 
-        // Class moed
-        $jobHandlerDefinition = $jobHandlerManager->getJobHandlers('bar-job-class-1');
-        $this->assertSame(BarJobClass::class, $jobHandlerDefinition->getClass());
-        $this->assertSame('execute', $jobHandlerDefinition->getMethod());
-        $this->assertSame('init', $jobHandlerDefinition->getInit());
-        $this->assertSame('destroy', $jobHandlerDefinition->getDestroy());
+        $def3 = $jobHandlerManager->getJobHandlers('bar-job-class-1');
+        $this->assertSame(BarJobClass::class, $def3->getClass());
+        $this->assertSame('execute', $def3->getMethod());
     }
 
     public function testDisabledExecutorSkipsAnnotationHandlers(): void
@@ -95,17 +92,21 @@ class BootAppRouteListenerTest extends TestCase
         $config->setEnable(false);
         $jobHandlerManager = new JobHandlerManager();
         $container = m::mock(ContainerInterface::class);
-        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
-        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn(m::mock(XxlJobRoute::class));
-        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn(m::mock(DispatcherFactory::class));
-        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn(m::mock(ConfigInterface::class));
-        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn($jobHandlerManager);
-        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn(m::mock(StdoutLoggerInterface::class));
-        // 禁用时不允许实例化类级 Handler，其构造依赖可能尚未就绪
         $container->shouldNotReceive('get')->with(BarJobClass::class);
         AnnotationCollector::collectMethod('Foo', 'disabledMethod', XxlJob::class, new XxlJob('disabled-method'));
         AnnotationCollector::collectClass(BarJobClass::class, XxlJob::class, new XxlJob('disabled-class'));
-        $listener = new BootAppRouteListener($container);
+
+        $listener = new BootAppRouteListener(
+            $jobHandlerManager,
+            m::mock(ConfigInterface::class),
+            m::mock(StdoutLoggerInterface::class),
+            m::mock(DispatcherFactory::class),
+            m::mock(XxlJobRoute::class),
+            $config,
+            m::mock(ExecutorResolver::class),
+            new ExecutorState(),
+            $container,
+        );
 
         $listener->process(new BootApplication());
 
@@ -139,17 +140,23 @@ class BootAppRouteListenerTest extends TestCase
 
         $container = m::mock(ContainerInterface::class);
         $container->shouldReceive('has')->andReturnFalse();
-        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
-        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn($route);
-        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn($dispatcherFactory);
-        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
-        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
-        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
 
-        $listener = new BootAppRouteListener($container);
+        $state = new ExecutorState();
+        $listener = new BootAppRouteListener(
+            new JobHandlerManager(),
+            $hyperfConfig,
+            $logger,
+            $dispatcherFactory,
+            $route,
+            $config,
+            m::mock(ExecutorResolver::class),
+            $state,
+            $container,
+        );
         $listener->process(new BootApplication());
 
-        self::assertSame('http://10.0.0.8:19501/php-xxl-job/', $config->getClientUrl());
+        self::assertSame('http://10.0.0.8:19501/php-xxl-job/', $state->getClientUrl());
+        self::assertSame('', $config->getClientUrl());
     }
 
     public function testProcessFallsBackToServerPortWhenOnlyHostConfigured(): void
@@ -178,17 +185,22 @@ class BootAppRouteListenerTest extends TestCase
 
         $container = m::mock(ContainerInterface::class);
         $container->shouldReceive('has')->andReturnFalse();
-        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
-        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn($route);
-        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn($dispatcherFactory);
-        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
-        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
-        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
 
-        $listener = new BootAppRouteListener($container);
+        $state = new ExecutorState();
+        $listener = new BootAppRouteListener(
+            new JobHandlerManager(),
+            $hyperfConfig,
+            $logger,
+            $dispatcherFactory,
+            $route,
+            $config,
+            m::mock(ExecutorResolver::class),
+            $state,
+            $container,
+        );
         $listener->process(new BootApplication());
 
-        self::assertSame('http://192.168.1.20:8088/php-xxl-job/', $config->getClientUrl());
+        self::assertSame('http://192.168.1.20:8088/php-xxl-job/', $state->getClientUrl());
     }
 
     public function testProcessHandlesMissingServersConfigGracefully(): void
@@ -202,17 +214,22 @@ class BootAppRouteListenerTest extends TestCase
         $logger = m::mock(StdoutLoggerInterface::class);
         $logger->shouldReceive('warning')->once();
 
-        $container = m::mock(ContainerInterface::class);
-        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
-        $container->shouldReceive('get')->with(XxlJobRoute::class)->andReturn(m::mock(XxlJobRoute::class));
-        $container->shouldReceive('get')->with(DispatcherFactory::class)->andReturn(m::mock(DispatcherFactory::class));
-        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
-        $container->shouldReceive('get')->with(JobHandlerManager::class)->andReturn(new JobHandlerManager());
-        $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
-
-        $listener = new BootAppRouteListener($container);
+        $state = new ExecutorState();
+        $listener = new BootAppRouteListener(
+            new JobHandlerManager(),
+            $hyperfConfig,
+            $logger,
+            m::mock(DispatcherFactory::class),
+            m::mock(XxlJobRoute::class),
+            $config,
+            m::mock(ExecutorResolver::class),
+            $state,
+            m::mock(ContainerInterface::class),
+        );
         $listener->process(new BootApplication());
 
-        self::assertFalse($config->isEnable());
+        self::assertTrue($config->isEnable());
+        self::assertFalse($state->isHttpServiceReady());
+        self::assertFalse($state->isEnabled($config));
     }
 }

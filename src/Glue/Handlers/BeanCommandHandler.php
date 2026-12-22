@@ -13,10 +13,23 @@ declare(strict_types=1);
 namespace Hyperf\XxlJob\Glue\Handlers;
 
 use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Executor\JobExecutorProcess;
+use Hyperf\XxlJob\Handler\JobHandlerInvoker;
+use Hyperf\XxlJob\Handler\JobHandlerManager;
 use Hyperf\XxlJob\Requests\RunRequest;
 
-class BeanCommandHandler extends BeanHandler implements GlueHandlerInterface
+/**
+ * @internal
+ */
+class BeanCommandHandler implements GlueHandlerInterface
 {
+    public function __construct(
+        protected JobHandlerManager $jobHandlerManager,
+        protected JobExecutorProcess $jobExecutorProcess,
+        protected JobHandlerInvoker $jobHandlerInvoker,
+    ) {
+    }
+
     public function handle(RunRequest $request)
     {
         $executorHandler = $request->getExecutorHandler();
@@ -24,6 +37,6 @@ class BeanCommandHandler extends BeanHandler implements GlueHandlerInterface
         if (! $jobDefinition) {
             throw new XxlJobException(sprintf('Job handler [%s] not found', $executorHandler));
         }
-        $this->jobExecutorProcess->execute($request, $this->executeCallable($jobDefinition));
+        $this->jobExecutorProcess->execute($request, $this->jobHandlerInvoker->createCallable($jobDefinition));
     }
 }

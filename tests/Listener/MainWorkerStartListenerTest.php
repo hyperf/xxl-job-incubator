@@ -21,7 +21,8 @@ use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Listener\MainWorkerStartListener;
-use Hyperf\XxlJob\Logger\JobExecutorFileLogger;
+use Hyperf\XxlJob\Runtime\ExecutorState;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -62,7 +63,6 @@ class MainWorkerStartListenerTest extends TestCase
     public function testCleanupExpiredFilesRemovesLogsCallbacksAndGlueScriptsWithoutTrailingSlash(): void
     {
         $config = new Config();
-        // 刻意不带尾斜杠，验证目录归一化
         $config->setLogFileDir($this->directory . '/logs');
 
         $oldTime = time() - 5 * 24 * 3600;
@@ -86,7 +86,8 @@ class MainWorkerStartListenerTest extends TestCase
             $config,
             $logger,
             m::mock(ApiRequest::class),
-            m::mock(JobExecutorFileLogger::class),
+            new RuntimePaths($config),
+            new ExecutorState(),
         );
         (new ClassInvoker($listener))->cleanupExpiredFiles(3);
 
@@ -112,13 +113,12 @@ class MainWorkerStartListenerTest extends TestCase
                 return new Response(200, [], '{"code":200}');
             });
 
-        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+        $listener = new class($config, $logger, $apiRequest, new RuntimePaths($config), new ExecutorState()) extends MainWorkerStartListener {
             protected float $initialRegisterDelay = 0.02;
         };
 
         (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
         Coroutine::sleep(0.15);
-        // WORKER_START 未放行前绝不能提前注册
         self::assertFalse($registered);
 
         CoordinatorManager::until(Constants::WORKER_START)->resume();
@@ -139,14 +139,13 @@ class MainWorkerStartListenerTest extends TestCase
         $apiRequest = m::mock(ApiRequest::class);
         $apiRequest->shouldNotReceive('registry');
 
-        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+        $listener = new class($config, $logger, $apiRequest, new RuntimePaths($config), new ExecutorState()) extends MainWorkerStartListener {
             protected float $initialRegisterDelay = 0.5;
         };
 
         (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
         CoordinatorManager::until(Constants::WORKER_START)->resume();
         Coroutine::sleep(0.02);
-        // 模拟 CoroutineServerStart / $server->start() 失败触发停服
         CoordinatorManager::until(Constants::WORKER_EXIT)->resume();
         Coroutine::sleep(0.05);
 
@@ -167,7 +166,8 @@ class MainWorkerStartListenerTest extends TestCase
             $config,
             $logger,
             $apiRequest,
-            m::mock(JobExecutorFileLogger::class),
+            new RuntimePaths($config),
+            new ExecutorState(),
         );
 
         (new ClassInvoker($listener))->registerHeartbeat('demo', 'http://127.0.0.1:9501/', 60);
@@ -189,7 +189,7 @@ class MainWorkerStartListenerTest extends TestCase
             ->once()
             ->andThrow(new RuntimeException('admin down'));
 
-        $listener = new class($config, $logger, $apiRequest, m::mock(JobExecutorFileLogger::class)) extends MainWorkerStartListener {
+        $listener = new class($config, $logger, $apiRequest, new RuntimePaths($config), new ExecutorState()) extends MainWorkerStartListener {
             protected float $initialRegisterDelay = 0.01;
         };
 
@@ -200,15 +200,14 @@ class MainWorkerStartListenerTest extends TestCase
         CoordinatorManager::until(Constants::WORKER_EXIT)->resume();
         Coroutine::sleep(0.05);
 
-        // 若仍使用阻塞 retry() 睡眠，此处无法响应 WORKER_EXIT
         self::assertLessThan(2.0, microtime(true) - $startedAt);
     }
 
     public function testRegisterOnceHandlesNullMsgSafely(): void
     {
         $config = new Config();
-        $apiRequest = m::mock(ApiRequest::class);
-        $apiRequest->shouldReceive('registry')
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
             ->once()
             ->andReturn(new Response(200, [], '{"code":500,"msg":null}'));
 
@@ -216,7 +215,8 @@ class MainWorkerStartListenerTest extends TestCase
             $config,
             m::mock(StdoutLoggerInterface::class),
             $apiRequest,
-            m::mock(JobExecutorFileLogger::class),
+            new RuntimePaths($config),
+            new ExecutorState(),
         );
 
         $this->expectException(XxlJobException::class);

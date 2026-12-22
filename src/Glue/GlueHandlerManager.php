@@ -17,9 +17,12 @@ use Hyperf\XxlJob\Glue\Handlers\BeanHandler;
 use Hyperf\XxlJob\Glue\Handlers\GlueHandlerInterface;
 use Hyperf\XxlJob\Glue\Handlers\ScriptHandler;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobRunContent;
+use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Psr\Container\ContainerInterface;
 
+/**
+ * @internal
+ */
 class GlueHandlerManager
 {
     protected array $handlers = [
@@ -31,8 +34,10 @@ class GlueHandlerManager
         GlueEnum::GLUE_POWERSHELL => ScriptHandler::class,
     ];
 
-    public function __construct(protected ContainerInterface $container)
-    {
+    public function __construct(
+        protected ContainerInterface $container,
+        protected RunningJobRegistry $runningJobRegistry,
+    ) {
     }
 
     public function supports(string $glueType): bool
@@ -42,14 +47,14 @@ class GlueHandlerManager
 
     public function handle(string $glueType, RunRequest $request)
     {
-        JobRunContent::setJobId($request->getJobId(), $request);
+        $this->runningJobRegistry->put($request);
         if (! $this->supports($glueType)) {
-            JobRunContent::remove($request->getJobId(), $request->getLogId());
+            $this->runningJobRegistry->remove($request->getJobId(), $request->getLogId());
             throw new XxlJobException('Glue type is invalid or does not support yet');
         }
         $instance = $this->container->get($this->handlers[$glueType]);
         if (! $instance instanceof GlueHandlerInterface) {
-            JobRunContent::remove($request->getJobId(), $request->getLogId());
+            $this->runningJobRegistry->remove($request->getJobId(), $request->getLogId());
             throw new XxlJobException(sprintf('The glue handler %s is invalid handler, should be implement %s', $this->handlers[$glueType], GlueHandlerInterface::class));
         }
         $instance->handle($request);

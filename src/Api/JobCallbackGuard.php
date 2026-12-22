@@ -12,15 +12,18 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Api;
 
-use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
-use Hyperf\XxlJob\Support\AtomicFile;
-use Hyperf\XxlJob\Support\CoroutineFileLock;
+use Hyperf\XxlJob\Infrastructure\Filesystem\AtomicFile;
+use Hyperf\XxlJob\Infrastructure\Filesystem\FileLock;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Psr\Http\Message\ResponseInterface;
 
+/**
+ * @internal
+ */
 class JobCallbackGuard
 {
-    public function __construct(protected Config $config)
+    public function __construct(protected RuntimePaths $paths)
     {
     }
 
@@ -40,12 +43,12 @@ class JobCallbackGuard
                 $orderedIds[] = $logId;
             }
         }
-        $directory = $this->config->getNormalizedLogFileDir();
+        $directory = $this->paths->logDir();
         if ($directory === '') {
             // 未配置文件日志目录时保留原有直发行为，避免把标记写到进程工作目录
             return $callback($orderedIds);
         }
-        AtomicFile::ensureDirectory($directory, 'XXL-JOB callback guard directory');
+        AtomicFile::ensureDir($directory);
 
         $lockIds = $orderedIds;
         sort($lockIds, SORT_NUMERIC);
@@ -53,7 +56,7 @@ class JobCallbackGuard
         try {
             // 多回调按固定顺序加锁，避免不同批次以相反顺序持锁形成死锁
             foreach ($lockIds as $logId) {
-                $handles[$logId] = $this->acquire($directory, $logId);
+                $handles[$logId] = $this->acquire($logId);
             }
             $pendingIds = [];
             foreach ($orderedIds as $logId) {
@@ -73,15 +76,14 @@ class JobCallbackGuard
             return $response;
         } finally {
             foreach ($handles as $handle) {
-                CoroutineFileLock::release($handle);
+                FileLock::release($handle);
             }
         }
     }
 
-    protected function acquire(string $directory, int $logId)
+    protected function acquire(int $logId)
     {
-        $path = $directory . sprintf('logId_%s.callback', $logId);
-        return CoroutineFileLock::acquire($path, 'c+', 15.0, 'XXL-JOB callback guard');
+        return FileLock::acquire($this->paths->callbackMarker($logId), 'c+', 15.0);
     }
 
     protected function isCompleted($handle): bool

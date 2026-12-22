@@ -42,11 +42,6 @@ class RunRequest extends BaseRequest implements JsonSerializable
 
     protected int $broadcastTotal = 0; // 分片参数：总分片
 
-    /**
-     * @var array ["cid" => "value","pid" => "value"]
-     */
-    protected array $_extension = []; // 扩展信息
-
     public function getJobId(): int
     {
         return $this->jobId;
@@ -120,18 +115,5 @@ class RunRequest extends BaseRequest implements JsonSerializable
     public function isCoverLater(): bool
     {
         return $this->getExecutorBlockStrategy() == ExecutorBlockStrategyEnum::DISCARD_LATER;
-    }
-
-    /**
-     * @param string $key cid or process
-     */
-    public function getExtension(string $key)
-    {
-        return $this->_extension[$key] ?? null;
-    }
-
-    public function setExtension(string $key, $value): void
-    {
-        $this->_extension[$key] = $value;
     }
 }

@@ -21,10 +21,13 @@ use Hyperf\Framework\Event\MainWorkerStart;
 use Hyperf\Server\Event\MainCoroutineServerStart;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
-use Hyperf\XxlJob\Logger\JobExecutorFileLogger;
-use Hyperf\XxlJob\Support\AdminResponse;
+use Hyperf\XxlJob\Runtime\ExecutorState;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Throwable;
 
+/**
+ * @internal
+ */
 class MainWorkerStartListener implements ListenerInterface
 {
     /**
@@ -36,7 +39,8 @@ class MainWorkerStartListener implements ListenerInterface
         protected Config $xxlConfig,
         protected StdoutLoggerInterface $logger,
         protected ApiRequest $apiRequest,
-        protected JobExecutorFileLogger $jobExecutorFileLogger,
+        protected RuntimePaths $paths,
+        protected ExecutorState $executorState,
     ) {
     }
 
@@ -50,11 +54,15 @@ class MainWorkerStartListener implements ListenerInterface
 
     public function process(object $event): void
     {
-        if (! $this->xxlConfig->isEnable()) {
+        if (! $this->executorState->isEnabled($this->xxlConfig)) {
             return;
         }
         $this->deleteExpiredFiles($this->xxlConfig->getLogRetentionDays());
-        $this->registerHeartbeat($this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl(), $this->xxlConfig->getHeartbeat());
+        $this->registerHeartbeat(
+            $this->xxlConfig->getAppName(),
+            $this->executorState->resolveClientUrl($this->xxlConfig),
+            $this->xxlConfig->getHeartbeat()
+        );
     }
 
     protected function deleteExpiredFiles(int $logRetentionDays): void
@@ -75,17 +83,20 @@ class MainWorkerStartListener implements ListenerInterface
     protected function cleanupExpiredFiles(int $logRetentionDays): void
     {
         try {
-            $normalizedLogDir = $this->xxlConfig->getNormalizedLogFileDir();
-            if ($normalizedLogDir === '') {
+            $patterns = $this->paths->expirablePatterns();
+            if ($patterns === []) {
                 return;
             }
             $this->logger->info('XXL-JOB delete expired files, log retention days : ' . $logRetentionDays);
-            $logFiles = glob($normalizedLogDir . '{*.log,*.callback}', GLOB_BRACE) ?: [];
-            $scriptDir = dirname($normalizedLogDir) . DIRECTORY_SEPARATOR . 'glue_scripts' . DIRECTORY_SEPARATOR;
-            $scriptFiles = is_dir($scriptDir) ? (glob($scriptDir . '*') ?: []) : [];
+            $files = [];
+            foreach ($patterns as $pattern) {
+                foreach (glob($pattern) ?: [] as $file) {
+                    $files[] = $file;
+                }
+            }
 
             $cutoff = time() - $logRetentionDays * 24 * 3600;
-            foreach (array_merge($logFiles, $scriptFiles) as $file) {
+            foreach ($files as $file) {
                 if (! is_file($file)) {
                     continue;
                 }
@@ -139,8 +150,7 @@ class MainWorkerStartListener implements ListenerInterface
 
     protected function registerOnce(string $appName, string $url, bool $isFirstRegister): void
     {
-        $response = $this->apiRequest->registry($appName, $url);
-        AdminResponse::decode($response, 'XXL-JOB registry');
+        $this->apiRequest->registry($appName, $url);
         if ($isFirstRegister) {
             $this->logger->info(sprintf('Register XXL-JOB app name [%s] is successful', $appName));
         } else {

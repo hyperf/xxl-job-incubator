@@ -12,11 +12,8 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Service;
 
-use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\RequestOptions;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Exception\XxlJobException;
-use Hyperf\XxlJob\Support\AdminResponse;
 
 /**
  * 调度中心「任务管理」OpenAPI 客户端（xxl-job >= 3.5.0）。
@@ -112,13 +109,7 @@ class JobAdminService
      */
     protected function call(string $uri, array $body): array
     {
-        try {
-            $response = $this->apiRequest->request('POST', $uri, [RequestOptions::JSON => $body]);
-        } catch (GuzzleException $exception) {
-            throw new XxlJobException(sprintf('XXL-JOB admin API %s request failed: %s', $uri, $exception->getMessage()), 0, $exception);
-        }
-
-        return AdminResponse::decode($response, sprintf('XXL-JOB admin API %s', $uri));
+        return $this->apiRequest->call($uri, $body);
     }
 
     /**

@@ -17,7 +17,6 @@ use Hyperf\Contract\ConfigInterface;
 use Hyperf\Contract\IPReaderInterface;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Di\Annotation\AnnotationCollector;
-use Hyperf\Engine\Constant;
 use Hyperf\Event\Contract\ListenerInterface;
 use Hyperf\Framework\Event\BootApplication;
 use Hyperf\HttpServer\Router\DispatcherFactory;
@@ -26,36 +25,29 @@ use Hyperf\Support\Network;
 use Hyperf\XxlJob\Annotation\XxlJob;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Dispatcher\XxlJobRoute;
+use Hyperf\XxlJob\Executor\ExecutorResolver;
 use Hyperf\XxlJob\Handler\JobHandlerDefinition;
 use Hyperf\XxlJob\Handler\JobHandlerInterface;
 use Hyperf\XxlJob\Handler\JobHandlerManager;
+use Hyperf\XxlJob\Runtime\ExecutorState;
 use Psr\Container\ContainerInterface;
 
+/**
+ * @internal
+ */
 class BootAppRouteListener implements ListenerInterface
 {
-    protected JobHandlerManager $jobHandlerManager;
-
-    protected ContainerInterface $container;
-
-    protected ConfigInterface $config;
-
-    protected StdoutLoggerInterface $logger;
-
-    protected DispatcherFactory $dispatcherFactory;
-
-    protected XxlJobRoute $xxlJobRoute;
-
-    protected Config $xxlConfig;
-
-    public function __construct(ContainerInterface $container)
-    {
-        $this->container = $container;
-        $this->jobHandlerManager = $container->get(JobHandlerManager::class);
-        $this->config = $container->get(ConfigInterface::class);
-        $this->logger = $container->get(StdoutLoggerInterface::class);
-        $this->dispatcherFactory = $container->get(DispatcherFactory::class);
-        $this->xxlJobRoute = $container->get(XxlJobRoute::class);
-        $this->xxlConfig = $container->get(Config::class);
+    public function __construct(
+        protected JobHandlerManager $jobHandlerManager,
+        protected ConfigInterface $config,
+        protected StdoutLoggerInterface $logger,
+        protected DispatcherFactory $dispatcherFactory,
+        protected XxlJobRoute $xxlJobRoute,
+        protected Config $xxlConfig,
+        protected ExecutorResolver $executorResolver,
+        protected ExecutorState $executorState,
+        protected ContainerInterface $container,
+    ) {
     }
 
     public function listen(): array
@@ -94,7 +86,7 @@ class BootAppRouteListener implements ListenerInterface
         }
         if (empty($httpServerRouter)) {
             $this->logger->warning('XXL-JOB HTTP Service is not ready.');
-            $this->xxlConfig->setEnable(false);
+            $this->executorState->markHttpServiceUnavailable();
             return;
         }
 
@@ -123,7 +115,7 @@ class BootAppRouteListener implements ListenerInterface
         $scheme = $executorServerPort == 443 ? 'https' : 'http';
         $url = sprintf('%s://%s:%s/%s', $scheme, $executorServerHost, $executorServerPort, $executorServerPrefixUrl);
         $this->logger->debug(sprintf('XXL-JOB Executor client URL: %s', $url));
-        $this->xxlConfig->setClientUrl($url);
+        $this->executorState->setClientUrl($url);
     }
 
     /**
@@ -136,7 +128,16 @@ class BootAppRouteListener implements ListenerInterface
         foreach ($methods as $method) {
             $annotation = $method['annotation'];
             if ($annotation instanceof XxlJob) {
-                $this->jobHandlerManager->registerJobHandler($annotation->value, new JobHandlerDefinition($method['class'], $method['method'], $annotation->init, $annotation->destroy, $this->getExecutionMode($annotation)));
+                $this->jobHandlerManager->registerJobHandler(
+                    $annotation->value,
+                    new JobHandlerDefinition(
+                        $method['class'],
+                        $method['method'],
+                        $annotation->init,
+                        $annotation->destroy,
+                        $this->executorResolver->resolveExecutionMode($annotation)
+                    )
+                );
             }
         }
 
@@ -146,23 +147,17 @@ class BootAppRouteListener implements ListenerInterface
                 throw new Exception(sprintf('The %s job should be implement the %s interface', $className, JobHandlerInterface::class));
             }
             if ($annotation instanceof XxlJob) {
-                $this->jobHandlerManager->registerJobHandler($annotation->value, new JobHandlerDefinition($className, 'execute', 'init', 'destroy', $this->getExecutionMode($annotation)));
+                $this->jobHandlerManager->registerJobHandler(
+                    $annotation->value,
+                    new JobHandlerDefinition(
+                        $className,
+                        'execute',
+                        'init',
+                        'destroy',
+                        $this->executorResolver->resolveExecutionMode($annotation)
+                    )
+                );
             }
         }
-    }
-
-    protected function getExecutionMode(XxlJob $xxlJob): string
-    {
-        $executionMode = $xxlJob->executionMode ?: $this->xxlConfig->getExecutionMode();
-        if ($executionMode == XxlJob::PROCESS) {
-            return XxlJob::PROCESS;
-        }
-        if ($executionMode == XxlJob::COROUTINE) {
-            return XxlJob::COROUTINE;
-        }
-        if (Constant::ENGINE == 'Swoole') {
-            return XxlJob::PROCESS;
-        }
-        return XxlJob::COROUTINE;
     }
 }

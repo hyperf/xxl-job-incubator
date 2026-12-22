@@ -14,8 +14,11 @@ namespace HyperfTest\XxlJob\Process;
 
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Process\ProcessManager;
+use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Delivery\JobPipeFileStore;
 use Hyperf\XxlJob\Process\JobDispatcherProcess;
+use Hyperf\XxlJob\Runtime\DispatcherState;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
@@ -31,18 +34,20 @@ class JobDispatcherProcessTest extends TestCase
     {
         m::close();
         ProcessManager::setRunning(false);
-        JobDispatcherProcess::setAcceptingJobs(true);
     }
 
     public function testGracefulShutdownHasDeadlineAndFailsPendingJobs(): void
     {
         $config = new Config();
         $config->setMaxProcessLifetime(1);
+        $dispatcherState = new DispatcherState();
+        $pipeFileStore = m::mock(JobPipeFileStore::class);
+        $pipeFileStore->shouldReceive('cleanup')->once();
         $serialService = m::mock(JobSerialExecutionService::class);
         $serialService->shouldReceive('hasPendingJobs')->andReturnTrue();
         $serialService->shouldReceive('failPendingJobs')
             ->once()
-            ->with('XXL-JOB dispatcher exceeded graceful shutdown timeout; job not completed.');
+            ->with(CallbackMessage::SHUTDOWN_TIMEOUT);
         $logger = m::mock(StdoutLoggerInterface::class);
         $logger->shouldReceive('info')->byDefault();
         $logger->shouldReceive('warning')->once();
@@ -52,6 +57,8 @@ class JobDispatcherProcessTest extends TestCase
         $container->shouldReceive('get')->with(Config::class)->andReturn($config);
         $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
         $container->shouldReceive('get')->with(JobSerialExecutionService::class)->andReturn($serialService);
+        $container->shouldReceive('get')->with(JobPipeFileStore::class)->andReturn($pipeFileStore);
+        $container->shouldReceive('get')->with(DispatcherState::class)->andReturn($dispatcherState);
         $process = new class($container) extends JobDispatcherProcess {
             protected int $shutdownTimeout = 1;
         };
@@ -61,18 +68,21 @@ class JobDispatcherProcessTest extends TestCase
         $process->handle();
 
         self::assertLessThan(5.0, microtime(true) - $startedAt);
-        self::assertFalse(JobDispatcherProcess::isAcceptingJobs());
+        self::assertFalse($dispatcherState->isAcceptingJobs());
     }
 
     public function testShutdownWithMaxLifetimeDisabledFailsPendingJobs(): void
     {
         $config = new Config();
         $config->setMaxProcessLifetime(-1);
+        $dispatcherState = new DispatcherState();
+        $pipeFileStore = m::mock(JobPipeFileStore::class);
+        $pipeFileStore->shouldReceive('cleanup')->once();
         $serialService = m::mock(JobSerialExecutionService::class);
         $serialService->shouldReceive('hasPendingJobs')->andReturnTrue();
         $serialService->shouldReceive('failPendingJobs')
             ->once()
-            ->with('XXL-JOB dispatcher exceeded graceful shutdown timeout; job not completed.');
+            ->with(CallbackMessage::SHUTDOWN_TIMEOUT);
         $logger = m::mock(StdoutLoggerInterface::class);
         $logger->shouldReceive('info')->byDefault();
         $logger->shouldReceive('warning')->once();
@@ -82,14 +92,15 @@ class JobDispatcherProcessTest extends TestCase
         $container->shouldReceive('get')->with(Config::class)->andReturn($config);
         $container->shouldReceive('get')->with(StdoutLoggerInterface::class)->andReturn($logger);
         $container->shouldReceive('get')->with(JobSerialExecutionService::class)->andReturn($serialService);
+        $container->shouldReceive('get')->with(JobPipeFileStore::class)->andReturn($pipeFileStore);
+        $container->shouldReceive('get')->with(DispatcherState::class)->andReturn($dispatcherState);
         $process = new class($container) extends JobDispatcherProcess {
             protected int $shutdownTimeout = 1;
         };
-        // ProcessManager 已收到停服信号，即使 max_process_lifetime <= 0 也必须进入优雅收尾
         ProcessManager::setRunning(false);
 
         $process->handle();
 
-        self::assertFalse(JobDispatcherProcess::isAcceptingJobs());
+        self::assertFalse($dispatcherState->isAcceptingJobs());
     }
 }

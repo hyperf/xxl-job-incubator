@@ -19,6 +19,9 @@ use Hyperf\XxlJob\Requests\LogRequest;
 use Hyperf\XxlJob\Requests\RunRequest;
 use Throwable;
 
+/**
+ * @internal
+ */
 class JobController extends BaseController
 {
     public function trigger(): ResponseInterface

@@ -16,11 +16,12 @@ use Hyperf\Command\Annotation\Command;
 use Hyperf\Command\Command as HyperfCommand;
 use Hyperf\Di\Container;
 use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Executor\JobExecutorProcess;
 use Hyperf\XxlJob\Glue\Handlers\BeanCommandHandler;
 use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Logger\JobExecutorStdoutLogger;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
+use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Symfony\Component\Console\Input\InputOption;
 
 #[Command]
@@ -57,7 +58,7 @@ class JobCommand extends HyperfCommand
             if ($logId <= 0) {
                 throw new XxlJobException('logId is required when using jobId, or use --handler for direct call');
             }
-            $infoArr = $this->container->get(JobExecutorProcess::class)->getJobFileInfo($jobId);
+            $infoArr = $this->container->get(JobRunInfoStore::class)->get($jobId);
             if (empty($infoArr) || ($infoArr['logId'] ?? null) !== $logId) {
                 // 旧子进程绝不能读取并执行同 jobId 的新一代请求
                 throw new XxlJobException(sprintf('Run info for JobId:%s LogId:%s is missing or belongs to another logId.', $jobId, $logId));

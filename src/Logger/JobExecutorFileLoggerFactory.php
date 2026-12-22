@@ -13,7 +13,7 @@ declare(strict_types=1);
 namespace Hyperf\XxlJob\Logger;
 
 use Hyperf\Contract\ConfigInterface;
-use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Psr\Container\ContainerInterface;
 
 class JobExecutorFileLoggerFactory
@@ -21,9 +21,9 @@ class JobExecutorFileLoggerFactory
     public function __invoke(ContainerInterface $container): JobExecutorFileLogger
     {
         $config = $container->get(ConfigInterface::class);
-        $xxlConfig = $container->get(Config::class);
+        $paths = $container->get(RuntimePaths::class);
         $instance = new JobExecutorFileLogger($config, null);
-        $instance->init($xxlConfig->getNormalizedLogFileDir());
+        $instance->init($paths->logDir());
         return $instance;
     }
 }

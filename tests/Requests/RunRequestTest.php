@@ -132,19 +132,6 @@ class RunRequestTest extends TestCase
         self::assertSame(0, $req->getBroadcastTotal());
     }
 
-    public function testExtension(): void
-    {
-        $req = RunRequest::create(['jobId' => 1]);
-
-        $this->assertNull($req->getExtension('nonexistent'));
-
-        $req->setExtension('cid', 123);
-        $this->assertSame(123, $req->getExtension('cid'));
-
-        $req->setExtension('process', 'pid-999');
-        $this->assertSame('pid-999', $req->getExtension('process'));
-    }
-
     public function testJsonSerialize(): void
     {
         $req = RunRequest::create(['jobId' => 1, 'logId' => 100]);
@@ -153,17 +140,6 @@ class RunRequestTest extends TestCase
         $this->assertIsArray($json);
         $this->assertArrayHasKey('jobId', $json);
         $this->assertArrayHasKey('logId', $json);
-    }
-
-    public function testCreateIgnoresInternalUnderscoreProperties(): void
-    {
-        $req = RunRequest::create([
-            'jobId' => 7,
-            '_extension' => ['killCallback' => true, 'cid' => 123],
-        ]);
-
-        self::assertSame(7, $req->getJobId());
-        self::assertNull($req->getExtension('killCallback'));
-        self::assertNull($req->getExtension('cid'));
+        $this->assertArrayNotHasKey('_extension', $json);
     }
 }

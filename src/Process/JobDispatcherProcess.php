@@ -16,11 +16,17 @@ use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Coroutine\Coroutine;
 use Hyperf\Process\AbstractProcess;
 use Hyperf\Process\ProcessManager;
+use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Delivery\JobPipeFileStore;
+use Hyperf\XxlJob\Runtime\DispatcherState;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
 use Psr\Container\ContainerInterface;
 use Throwable;
 
+/**
+ * @internal
+ */
 class JobDispatcherProcess extends AbstractProcess
 {
     public const JOB_DISPATCHER_NAME = 'xxl-job-dispatcher';
@@ -41,11 +47,11 @@ class JobDispatcherProcess extends AbstractProcess
 
     protected JobSerialExecutionService $jobSerialExecutionService;
 
+    protected JobPipeFileStore $pipeFileStore;
+
+    protected DispatcherState $dispatcherState;
+
     protected int $shutdownTimeout = 30;
-
-    private static bool $acceptingJobs = true;
-
-    private ?JobPipeFileStore $pipeFileStore = null;
 
     public function __construct(ContainerInterface $container)
     {
@@ -53,6 +59,8 @@ class JobDispatcherProcess extends AbstractProcess
         $this->xxlConfig = $container->get(Config::class);
         $this->stdoutLogger = $container->get(StdoutLoggerInterface::class);
         $this->jobSerialExecutionService = $container->get(JobSerialExecutionService::class);
+        $this->pipeFileStore = $container->get(JobPipeFileStore::class);
+        $this->dispatcherState = $container->get(DispatcherState::class);
     }
 
     public function isEnable($server): bool
@@ -60,25 +68,15 @@ class JobDispatcherProcess extends AbstractProcess
         return $this->xxlConfig->isEnable();
     }
 
-    public static function setAcceptingJobs(bool $accepting): void
-    {
-        self::$acceptingJobs = $accepting;
-    }
-
-    public static function isAcceptingJobs(): bool
-    {
-        return self::$acceptingJobs;
-    }
-
     public function handle(): void
     {
         try {
             // dispatcher 异常退出可能留下未消费的大消息，重启只清理超过宽限期的本应用文件
-            $this->pipeFileStore()->cleanup();
+            $this->pipeFileStore->cleanup();
         } catch (Throwable $throwable) {
             $this->stdoutLogger->error($throwable->getMessage());
         }
-        self::$acceptingJobs = true;
+        $this->dispatcherState->accept();
         $this->startedAt = time();
         $maxLifetime = $this->xxlConfig->getMaxProcessLifetime();
 
@@ -118,14 +116,14 @@ class JobDispatcherProcess extends AbstractProcess
 
     protected function gracefulShutdown(): void
     {
-        self::$acceptingJobs = false;
+        $this->dispatcherState->stopAccepting();
         $shutdownStartedAt = time();
         while ($this->jobSerialExecutionService->hasPendingJobs()) {
             if (time() - $shutdownStartedAt >= $this->shutdownTimeout) {
                 $this->stdoutLogger->warning('XXL-JOB dispatcher graceful shutdown timed out, failing unfinished jobs');
                 try {
                     // 超时退出前必须告知 admin，不能让运行中和排队日志永久停在 running
-                    $this->jobSerialExecutionService->failPendingJobs('XXL-JOB dispatcher exceeded graceful shutdown timeout; job not completed.');
+                    $this->jobSerialExecutionService->failPendingJobs(CallbackMessage::SHUTDOWN_TIMEOUT);
                 } catch (Throwable $throwable) {
                     $this->stdoutLogger->error($throwable->getMessage());
                 }
@@ -135,11 +133,6 @@ class JobDispatcherProcess extends AbstractProcess
         }
 
         $this->stdoutLogger->info('XXL-JOB dispatcher process: no running or queued jobs, exiting safely');
-    }
-
-    protected function pipeFileStore(): JobPipeFileStore
-    {
-        return $this->pipeFileStore ??= new JobPipeFileStore($this->xxlConfig);
     }
 
     private function formatDuration(int $seconds): string

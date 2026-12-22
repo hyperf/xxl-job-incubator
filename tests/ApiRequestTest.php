@@ -1,10 +1,20 @@
 <?php
 
 declare(strict_types=1);
+/**
+ * This file is part of Hyperf.
+ *
+ * @link     https://www.hyperf.io
+ * @document https://hyperf.wiki
+ * @contact  group@hyperf.io
+ * @license  https://github.com/hyperf/hyperf/blob/master/LICENSE
+ */
 
 namespace HyperfTest\XxlJob;
 
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\RequestOptions;
 use Hyperf\XxlJob\Api\ApiRequest;
@@ -42,7 +52,7 @@ class ApiRequestTest extends TestCase
                     && $body['registryValue'] === 'http://localhost:9501/my-executor';
             }))
             ->once()
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
 
         $apiRequest->registry('my-app', 'http://localhost:9501/my-executor');
         $this->addToAssertionCount(1);
@@ -61,7 +71,7 @@ class ApiRequestTest extends TestCase
                 return $body['registryGroup'] === 'EXECUTOR';
             }))
             ->once()
-            ->andReturn(m::mock(ResponseInterface::class));
+            ->andReturn(new Response(200, [], '{"code":200}'));
 
         $apiRequest->registryRemove('my-app', 'http://localhost/my');
         $this->addToAssertionCount(1);
@@ -225,5 +235,64 @@ class ApiRequestTest extends TestCase
         $this->expectException(XxlJobException::class);
         $this->expectExceptionMessage('empty response');
         $apiRequest->callback(1, 20240101000000, 200);
+    }
+
+    public function testCallReturnsDecodedResponse(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->with('POST', '/api/addJob', [RequestOptions::JSON => ['name' => 'demo']])
+            ->andReturn(new Response(200, [], '{"code":200,"data":42}'));
+
+        $result = $apiRequest->call('/api/addJob', ['name' => 'demo']);
+
+        $this->assertSame(200, $result['code']);
+        $this->assertSame(42, $result['data']);
+    }
+
+    public function testCallWrapsGuzzleException(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->andThrow(new ConnectException('connection refused', new Request('POST', '/api/stopJob')));
+
+        try {
+            $apiRequest->call('/api/stopJob', ['id' => 1]);
+            $this->fail('expected XxlJobException');
+        } catch (XxlJobException $exception) {
+            $this->assertStringContainsString('/api/stopJob', $exception->getMessage());
+            $this->assertStringContainsString('connection refused', $exception->getMessage());
+            $this->assertInstanceOf(ConnectException::class, $exception->getPrevious());
+        }
+    }
+
+    public function testRegistryRejectsBusinessError(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->andReturn(new Response(200, [], '{"code":500,"msg":"token invalid"}'));
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('code 500');
+        $apiRequest->registry('my-app', 'http://localhost:9501/');
+    }
+
+    public function testRegistryRemoveRejectsHttpError(): void
+    {
+        $config = new Config();
+        $apiRequest = m::mock(ApiRequest::class, [$config])->makePartial();
+        $apiRequest->shouldReceive('request')
+            ->once()
+            ->andReturn(new Response(500, [], 'server error'));
+
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('HTTP status 500');
+        $apiRequest->registryRemove('my-app', 'http://localhost:9501/');
     }
 }

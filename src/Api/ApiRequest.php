@@ -16,18 +16,20 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
 use Hyperf\XxlJob\Config;
-use Hyperf\XxlJob\Support\AdminResponse;
+use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Psr\Http\Message\ResponseInterface;
 
 class ApiRequest
 {
     protected Config $config;
 
-    private ?JobCallbackGuard $callbackGuard = null;
+    private ?JobCallbackGuard $callbackGuard;
 
-    public function __construct(Config $config)
+    public function __construct(Config $config, ?JobCallbackGuard $callbackGuard = null)
     {
         $this->config = $config;
+        $this->callbackGuard = $callbackGuard;
     }
 
     /**
@@ -53,7 +55,16 @@ class ApiRequest
     }
 
     /**
-     * @throws GuzzleException
+     * @throws XxlJobException
+     */
+    public function call(string $uri, array $body, ?string $context = null): array
+    {
+        [, $decoded] = $this->sendAndDecode($uri, $body, $context ?? sprintf('XXL-JOB admin API %s', $uri));
+        return $decoded;
+    }
+
+    /**
+     * @throws XxlJobException
      */
     public function registry(string $registryKey, string $registryValue): ResponseInterface
     {
@@ -62,13 +73,12 @@ class ApiRequest
             'registryKey' => $registryKey,
             'registryValue' => $registryValue,
         ];
-        return $this->request('POST', '/api/registry', [
-            RequestOptions::JSON => $body,
-        ]);
+        [$response] = $this->sendAndDecode('/api/registry', $body, 'XXL-JOB registry');
+        return $response;
     }
 
     /**
-     * @throws GuzzleException
+     * @throws XxlJobException
      */
     public function registryRemove(string $registryKey, string $registryValue): ResponseInterface
     {
@@ -77,9 +87,8 @@ class ApiRequest
             'registryKey' => $registryKey,
             'registryValue' => $registryValue,
         ];
-        return $this->request('POST', '/api/registryRemove', [
-            RequestOptions::JSON => $body,
-        ]);
+        [$response] = $this->sendAndDecode('/api/registryRemove', $body, 'XXL-JOB registryRemove');
+        return $response;
     }
 
     /**
@@ -139,15 +148,29 @@ class ApiRequest
 
     protected function sendCallback(array $items): ResponseInterface
     {
-        $response = $this->request('POST', '/api/callback', [
-            RequestOptions::JSON => ['callbackList' => $items],
-        ]);
-        AdminResponse::decode($response, 'XXL-JOB callback');
+        [$response] = $this->sendAndDecode('/api/callback', ['callbackList' => $items], 'XXL-JOB callback');
         return $response;
+    }
+
+    /**
+     * @return array{0: ResponseInterface, 1: array}
+     * @throws XxlJobException
+     */
+    protected function sendAndDecode(string $uri, array $body, string $context): array
+    {
+        try {
+            $response = $this->request('POST', $uri, [
+                RequestOptions::JSON => $body,
+            ]);
+        } catch (GuzzleException $exception) {
+            throw new XxlJobException(sprintf('%s request failed: %s', $context, $exception->getMessage()), 0, $exception);
+        }
+
+        return [$response, AdminResponse::decode($response, $context)];
     }
 
     protected function callbackGuard(): JobCallbackGuard
     {
-        return $this->callbackGuard ??= new JobCallbackGuard($this->config);
+        return $this->callbackGuard ??= new JobCallbackGuard(new RuntimePaths($this->config));
     }
 }

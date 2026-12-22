@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace HyperfTest\XxlJob\Glue;
 
 use Hyperf\XxlJob\Glue\GlueHandlerManager;
+use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -30,7 +31,7 @@ class GlueHandlerManagerTest extends TestCase
 
     public function testSupportsRegisteredGlueTypes(): void
     {
-        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class));
+        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class), new RunningJobRegistry());
 
         $this->assertTrue($manager->supports('BEAN'));
         $this->assertTrue($manager->supports('GLUE_SHELL'));
@@ -39,7 +40,7 @@ class GlueHandlerManagerTest extends TestCase
 
     public function testDoesNotSupportGlueTypeWithoutHandler(): void
     {
-        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class));
+        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class), new RunningJobRegistry());
 
         // GLUE_GROOVY 只在 GlueEnum 中声明，没有对应的 handler 实现，必须在 HTTP 侧就被拒绝
         $this->assertFalse($manager->supports('GLUE_GROOVY'));
@@ -47,7 +48,7 @@ class GlueHandlerManagerTest extends TestCase
 
     public function testDoesNotSupportUnknownGlueType(): void
     {
-        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class));
+        $manager = new GlueHandlerManager(m::mock(ContainerInterface::class), new RunningJobRegistry());
 
         $this->assertFalse($manager->supports('GLUE_UNKNOWN'));
     }

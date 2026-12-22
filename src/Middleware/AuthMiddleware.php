@@ -23,6 +23,9 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
+/**
+ * @internal
+ */
 class AuthMiddleware implements MiddlewareInterface
 {
     protected Config $xxlConfig;
