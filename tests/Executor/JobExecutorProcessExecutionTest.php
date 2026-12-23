@@ -242,6 +242,76 @@ class JobExecutorProcessExecutionTest extends TestCase
         }
     }
 
+    public function testKillDuringLocalStartupWindowSucceeds(): void
+    {
+        $this->config->setStartCommand([PHP_BINARY, '-r', 'sleep(30);']);
+        $this->callbackReporter->shouldReceive('failSafely')
+            ->once()
+            ->with(m::type(RunRequest::class), CallbackMessage::STOP_BY_ADMIN);
+
+        $slowStore = new class(new RuntimePaths($this->config), new ProcessInspector()) extends JobRunInfoStore {
+            public function put(RunRequest $request, string $executorType, ?int $pid = null): string
+            {
+                $path = parent::put($request, $executorType, $pid);
+                Coroutine::sleep(0.1);
+                return $path;
+            }
+        };
+        $executor = new JobExecutorProcess(
+            m::mock(ContainerInterface::class),
+            $this->stdoutLogger,
+            $this->callbackReporter,
+            $this->jobExecutorLogger,
+            $this->config,
+            m::mock(JobEventDispatcher::class),
+            $this->registry,
+            $slowStore,
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
+        );
+        $request = $this->createRunRequest();
+        $this->registry->put($request);
+
+        $executor->executeCommand($request);
+        Coroutine::sleep(0.02);
+
+        self::assertTrue($executor->kill(1, 100, CallbackMessage::STOP_BY_ADMIN));
+        $this->waitForCompletion();
+        self::assertFileDoesNotExist($this->store->getFilePath(1));
+    }
+
+    public function testRemoteKillWaitsForPidDuringStartupWindow(): void
+    {
+        if (! is_dir('/proc')) {
+            $this->markTestSkipped('Remote process identity verification requires Linux /proc.');
+        }
+        $request = $this->createRunRequest();
+        $this->store->put($request, JobRunInfoStore::TYPE_PROCESS);
+        $process = new Process([PHP_BINARY, '-r', 'sleep(30);']);
+
+        Coroutine::create(function () use ($request, $process): void {
+            Coroutine::sleep(0.05);
+            $process->start();
+            $pid = $process->getPid();
+            if ($pid !== null) {
+                $this->store->updatePid($request, $pid);
+            }
+        });
+
+        try {
+            self::assertTrue($this->createExecutor()->kill(1, 100));
+            try {
+                $process->wait();
+            } catch (ProcessSignaledException) {
+            }
+            self::assertFalse($process->isRunning());
+            self::assertFileDoesNotExist($this->store->getFilePath(1));
+        } finally {
+            if ($process->isRunning()) {
+                $process->stop();
+            }
+        }
+    }
+
     private function createExecutor(): JobExecutorProcess
     {
         return new JobExecutorProcess(

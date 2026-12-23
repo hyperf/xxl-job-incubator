@@ -16,6 +16,7 @@ use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessTreeKiller;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
@@ -121,6 +122,45 @@ class ProcessTreeKillerTest extends TestCase
             @unlink($pidFile);
             if ($process->isRunning()) {
                 $process->stop();
+            }
+        }
+    }
+
+    public function testKillProcessTreeSucceedsWhenDescendantAlreadyExited(): void
+    {
+        $shortProcess = new Process([PHP_BINARY, '-r', 'exit(0);']);
+        $shortProcess->start();
+        $exitedPid = $shortProcess->getPid();
+        $shortProcess->wait();
+        self::assertIsInt($exitedPid);
+
+        $rootProcess = new Process([PHP_BINARY, '-r', 'sleep(30);']);
+        $rootProcess->start();
+        try {
+            $rootPid = $rootProcess->getPid();
+            self::assertIsInt($rootPid);
+
+            $inspector = new class($rootPid, $exitedPid) extends ProcessInspector {
+                public function __construct(private int $rootPid, private int $exitedPid)
+                {
+                }
+
+                public function findDirectChildPids(int $ppid): array
+                {
+                    return $ppid === $this->rootPid ? [$this->exitedPid] : [];
+                }
+            };
+            $killer = new ProcessTreeKiller($inspector, new RuntimeEnvironment(null));
+
+            self::assertTrue($killer->killProcessTree($rootProcess, $rootPid));
+            try {
+                $rootProcess->wait();
+            } catch (ProcessSignaledException) {
+            }
+            self::assertFalse($rootProcess->isRunning());
+        } finally {
+            if ($rootProcess->isRunning()) {
+                $rootProcess->stop();
             }
         }
     }

@@ -14,11 +14,13 @@ namespace Hyperf\XxlJob\Process;
 
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Coroutine\Coroutine;
+use Hyperf\Engine\Constant;
 use Hyperf\Process\AbstractProcess;
 use Hyperf\Process\ProcessManager;
 use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Delivery\JobPipeFileStore;
+use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Runtime\DispatcherState;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
 use Psr\Container\ContainerInterface;
@@ -63,11 +65,27 @@ class JobDispatcherProcess extends AbstractProcess
 
     public function isEnable($server): bool
     {
-        return $this->xxlConfig->isEnable();
+        if (! $this->xxlConfig->isEnable()) {
+            return false;
+        }
+        // 协程风格服务下没有独立的 dispatcher 进程与 pipe，不绑定本进程以免误触发 max_process_lifetime 停机逻辑
+        if ($server !== null && Constant::isCoroutineServer($server)) {
+            return false;
+        }
+        return true;
     }
 
     public function handle(): void
     {
+        if (! $this->hasDispatcherProcess()) {
+            // 双重保护：无独立 dispatcher 进程时跳过重启计时与状态切换，不误杀协程风格服务内联任务
+            $this->dispatcherState()->accept();
+            while (ProcessManager::isRunning()) {
+                Coroutine::sleep(1);
+            }
+            return;
+        }
+
         try {
             // dispatcher 异常退出可能留下未消费的大消息，重启只清理超过宽限期的本应用文件
             $this->pipeFileStore()->cleanup();
@@ -151,6 +169,14 @@ class JobDispatcherProcess extends AbstractProcess
     protected function dispatcherState(): DispatcherState
     {
         return $this->dispatcherState ??= $this->container->get(DispatcherState::class);
+    }
+
+    protected function hasDispatcherProcess(): bool
+    {
+        if (! $this->container->has(RuntimeEnvironment::class)) {
+            return true;
+        }
+        return $this->container->get(RuntimeEnvironment::class)->hasDispatcherProcess();
     }
 
     private function formatDuration(int $seconds): string

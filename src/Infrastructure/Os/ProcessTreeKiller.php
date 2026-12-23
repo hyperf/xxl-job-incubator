@@ -70,9 +70,36 @@ class ProcessTreeKiller
         }
         $pids = $this->descendantPids($pid);
         $pids[] = (string) $pid;
+
+        if (function_exists('posix_kill')) {
+            $signal = defined('SIGKILL') ? SIGKILL : 9;
+            $esrch = defined('POSIX_ESRCH') ? POSIX_ESRCH : 3;
+            $allSignaled = true;
+            foreach ($pids as $target) {
+                $targetPid = (int) $target;
+                if ($targetPid <= 0) {
+                    continue;
+                }
+                if (@posix_kill($targetPid, $signal)) {
+                    continue;
+                }
+                $errno = function_exists('posix_get_last_error') ? posix_get_last_error() : 0;
+                // 子进程在扫描到发信号之间提前退出（ESRCH）属于正常竞态，不应判为终止失败
+                if ($errno === $esrch || ! @posix_kill($targetPid, 0)) {
+                    continue;
+                }
+                $allSignaled = false;
+            }
+            return $allSignaled || $this->isRootProcessGone($process, $pid);
+        }
+
         $killer = new Process(['kill', '-9', ...$pids]);
         $killer->run();
-        return $killer->isSuccessful();
+        if ($killer->isSuccessful()) {
+            return true;
+        }
+        // GNU kill 在任一子进程已退出时会返回 1，改以目标根进程是否仍存活为准
+        return $this->isRootProcessGone($process, $pid);
     }
 
     /**
@@ -87,13 +114,17 @@ class ProcessTreeKiller
 
         $coordinator = new Coordinator();
         $timedOut = false;
-        Coroutine::create(function () use ($process, $timeout, $coordinator, &$timedOut): void {
+        $cid = Coroutine::create(function () use ($process, $timeout, $coordinator, &$timedOut): void {
             if ($coordinator->yield($timeout)) {
                 return;
             }
             $timedOut = true;
             $this->killProcessTree($process, $process->getPid());
         });
+        if ($cid < 0) {
+            // 超时监控协程创建失败时降级使用 Symfony 原生超时，避免超时控制静默失效
+            $process->setTimeout($timeout);
+        }
 
         try {
             $process->wait($callback);
@@ -133,5 +164,19 @@ class ProcessTreeKiller
         if ($process->isRunning()) {
             $process->stop($timeout);
         }
+    }
+
+    protected function isRootProcessGone(?Process $process, int $pid): bool
+    {
+        if ($process instanceof Process && ! $process->isRunning()) {
+            return true;
+        }
+        if ($this->processInspector->readStartTime($pid) !== null) {
+            return false;
+        }
+        if (function_exists('posix_kill')) {
+            return ! @posix_kill($pid, 0);
+        }
+        return false;
     }
 }

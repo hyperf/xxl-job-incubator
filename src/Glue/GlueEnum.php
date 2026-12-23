@@ -38,16 +38,6 @@ class GlueEnum
         self::GLUE_POWERSHELL => ['desc' => 'GLUE(PowerShell)', 'script' => true, 'cmd' => 'powershell', 'suffix' => '.ps1'],
     ];
 
-    public static array $enums = [
-        self::BEAN => ['BEAN', false, null, null],
-        self::GLUE_GROOVY => ['GLUE(Java)', false, null, null],
-        self::GLUE_SHELL => ['GLUE(Shell)', true, 'bash', '.sh'],
-        self::GLUE_PYTHON => ['GLUE(Python)', true, 'python', '.py'],
-        self::GLUE_PHP => ['GLUE(PHP)', true, 'php', '.php'],
-        self::GLUE_NODEJS => ['GLUE(Nodejs)', true, 'node', '.js'],
-        self::GLUE_POWERSHELL => ['GLUE(PowerShell)', true, 'powershell', '.ps1'],
-    ];
-
     public static function isExists(string $enum): bool
     {
         return isset(self::METADATA[$enum]);

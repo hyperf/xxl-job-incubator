@@ -137,9 +137,12 @@ class JobExecutorCoroutine extends AbstractJobExecutor
             $published = true;
             $executorTimeout = $request->getExecutorTimeout();
             if ($executorTimeout > 0) {
-                Coroutine::create(function () use ($request) {
+                $watcherCid = Coroutine::create(function () use ($request) {
                     $this->watchTimeout($request);
                 });
+                if ($watcherCid < 0) {
+                    throw new RuntimeException('failed to create XXL-JOB timeout watcher coroutine');
+                }
             }
 
             $cid = Coroutine::create(function () use ($request, $callback) {

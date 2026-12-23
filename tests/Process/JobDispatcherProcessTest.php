@@ -17,12 +17,14 @@ use Hyperf\Process\ProcessManager;
 use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Delivery\JobPipeFileStore;
+use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Process\JobDispatcherProcess;
 use Hyperf\XxlJob\Runtime\DispatcherState;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Swoole\Coroutine\Http\Server as CoroutineHttpServer;
 
 /**
  * @internal
@@ -120,5 +122,52 @@ class JobDispatcherProcessTest extends TestCase
         $process = new JobDispatcherProcess($container);
 
         self::assertFalse($process->isEnable(null));
+    }
+
+    public function testIsEnableReturnsFalseForCoroutineServer(): void
+    {
+        $config = new Config();
+        $config->setEnable(true);
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('has')->andReturnFalse();
+        $container->shouldReceive('get')->once()->with(Config::class)->andReturn($config);
+
+        $process = new JobDispatcherProcess($container);
+        $coroutineServer = new CoroutineHttpServer('127.0.0.1', 0);
+
+        try {
+            self::assertFalse($process->isEnable($coroutineServer));
+            self::assertTrue($process->isEnable(null));
+        } finally {
+            $coroutineServer->shutdown();
+        }
+    }
+
+    public function testHandleSkipsMaxProcessLifetimeWhenNoDispatcherProcess(): void
+    {
+        $config = new Config();
+        $config->setMaxProcessLifetime(1);
+        $dispatcherState = new DispatcherState();
+        $runtimeEnvironment = new class(null) extends RuntimeEnvironment {
+            public function hasDispatcherProcess(): bool
+            {
+                return false;
+            }
+        };
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('has')->with(RuntimeEnvironment::class)->andReturnTrue();
+        $container->shouldReceive('has')->andReturnFalse();
+        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
+        $container->shouldReceive('get')->with(RuntimeEnvironment::class)->andReturn($runtimeEnvironment);
+        $container->shouldReceive('get')->with(DispatcherState::class)->andReturn($dispatcherState);
+        $container->shouldNotReceive('get')->with(JobSerialExecutionService::class);
+        $container->shouldNotReceive('get')->with(JobPipeFileStore::class);
+
+        $process = new JobDispatcherProcess($container);
+        ProcessManager::setRunning(false);
+
+        $process->handle();
+
+        self::assertTrue($dispatcherState->isAcceptingJobs());
     }
 }

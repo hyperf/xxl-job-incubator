@@ -423,13 +423,47 @@ class JobSerialExecutionServiceTest extends TestCase
         $jobRun = $this->runningJobRegistry->put($running);
         $jobRun->coroutineId = 999;
 
-        $this->jobKiller->shouldReceive('kill')->once()->with(1, 100)->andReturnTrue();
+        $this->jobKiller->shouldReceive('kill')->once()->with(1, 100, 'shutdown')->andReturnTrue();
         $this->callbackReporter->shouldReceive('failMany')
             ->once()
             ->with([$running], 'shutdown');
 
         $this->createRealService()->failPendingJobs('shutdown');
         $this->addToAssertionCount(1);
+    }
+
+    public function testKillDoesNotBlockOnSlowQueuedCallbacksAndTracksProcessing(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $callbackFinished = false;
+        $this->jobKiller->shouldReceive('kill')
+            ->once()
+            ->with(1, 0, CallbackMessage::STOP_BY_ADMIN)
+            ->andReturnTrue();
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([$serialReq], CallbackMessage::KILLED_IN_QUEUE)
+            ->andReturnUsing(function () use (&$callbackFinished): void {
+                Coroutine::sleep(0.2);
+                $callbackFinished = true;
+            });
+
+        $startedAt = microtime(true);
+        $service->handle(killJobId: 1);
+        $elapsed = microtime(true) - $startedAt;
+
+        self::assertLessThan(0.15, $elapsed);
+        self::assertFalse($callbackFinished);
+        self::assertTrue($service->hasPendingJobs());
+
+        $deadline = microtime(true) + 2;
+        while (! $callbackFinished && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertTrue($callbackFinished);
+        self::assertFalse($service->hasPendingJobs());
     }
 
     private function createRunRequest(

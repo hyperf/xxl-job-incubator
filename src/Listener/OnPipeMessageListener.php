@@ -55,25 +55,49 @@ class OnPipeMessageListener implements ListenerInterface
     public function process(object $event): void
     {
         if ($event instanceof UserProcessPipeMessage && $event->data instanceof JobPipeMessage) {
-            Coroutine::create(function () use ($event) {
-                try {
-                    // 大消息在发送端落盘，这里恢复原始请求并立即清理临时文件
-                    $event->data->resolve();
-                    $this->jobSerialExecutionService()->handle($event->data->runRequest, $event->data->killJobId);
-                    if ($event->data->replyId !== null) {
-                        $this->pipeFileStore->publishReply($event->data->replyId, 200);
-                    }
-                } catch (Throwable $throwable) {
-                    $this->logger->error($throwable->getMessage());
-                    if ($event->data->replyId !== null) {
-                        // kill 请求携带 replyId，HTTP worker 必须拿到真实失败而不是继续回 200
-                        $this->pipeFileStore->publishReply($event->data->replyId, 500, $throwable->getMessage());
-                    } elseif ($event->data->logId > 0) {
-                        // 大消息信封单独携带 logId，即使文件损坏也能告知 admin，而不是永久 running
-                        $this->callbackReporter->failByLogIdSafely($event->data->logId, $event->data->logDateTime, $throwable->getMessage());
-                    }
-                }
+            $cid = Coroutine::create(function () use ($event) {
+                $this->handlePipeMessage($event->data);
             });
+            if ($cid < 0) {
+                $this->handleCoroutineCreationFailure($event->data);
+            }
+        }
+    }
+
+    protected function handlePipeMessage(JobPipeMessage $message): void
+    {
+        try {
+            // 大消息在发送端落盘，这里恢复原始请求并立即清理临时文件
+            $message->resolve();
+            $this->jobSerialExecutionService()->handle($message->runRequest, $message->killJobId);
+            if ($message->replyId !== null) {
+                $this->pipeFileStore->publishReply($message->replyId, 200);
+            }
+        } catch (Throwable $throwable) {
+            $this->logger->error($throwable->getMessage());
+            if ($message->replyId !== null) {
+                // kill 请求携带 replyId，HTTP worker 必须拿到真实失败而不是继续回 200
+                $this->pipeFileStore->publishReply($message->replyId, 500, $throwable->getMessage());
+            } elseif ($message->logId > 0) {
+                // 大消息信封单独携带 logId，即使文件损坏也能告知 admin，而不是永久 running
+                $this->callbackReporter->failByLogIdSafely($message->logId, $message->logDateTime, $throwable->getMessage());
+            }
+        }
+    }
+
+    protected function handleCoroutineCreationFailure(JobPipeMessage $message): void
+    {
+        $error = 'Failed to create coroutine for XXL-JOB pipe message.';
+        $this->logger->error($error);
+        if ($message->payloadFile !== null && is_file($message->payloadFile)) {
+            @unlink($message->payloadFile);
+        }
+        if ($message->replyId !== null) {
+            $this->pipeFileStore->publishReply($message->replyId, 500, $error);
+        } elseif ($message->logId > 0) {
+            $this->callbackReporter->failByLogIdSafely($message->logId, $message->logDateTime, $error);
+        } elseif ($message->runRequest !== null) {
+            $this->callbackReporter->failSafely($message->runRequest, $error);
         }
     }
 

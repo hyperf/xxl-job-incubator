@@ -66,7 +66,7 @@ class JobSerialExecutionService
                     throw new XxlJobException(sprintf('JobId:%s could not be killed in the target process.', $killJobId));
                 }
             } finally {
-                $this->callbackReporter->failManySafely($requests, CallbackMessage::KILLED_IN_QUEUE);
+                $this->notifyKilledQueueRequests($requests);
             }
             return;
         }
@@ -137,8 +137,8 @@ class JobSerialExecutionService
 
         foreach ($runningToKill as $jobId => $logId) {
             try {
-                // 超时退出前主动终止正在运行的任务，避免子进程成为孤儿继续执行
-                $this->jobKiller->kill($jobId, $logId);
+                // 超时退出前主动终止正在运行的任务并传入停机文案，避免执行协程抢发原始取消/信号异常
+                $this->jobKiller->kill($jobId, $logId, $message);
             } catch (Throwable) {
                 // 终止异常不能阻断后续向 admin 补发失败回调
             }
@@ -158,7 +158,7 @@ class JobSerialExecutionService
         }
         $this->coverEarlyQueue->markStarted($jobId);
 
-        Coroutine::create(function () use ($jobId, $channel) {
+        $pruneCid = Coroutine::create(function () use ($jobId, $channel) {
             try {
                 while ($this->coverEarlyQueue->isCurrent($jobId, $channel)) {
                     if ($channel->length() > 1) {
@@ -167,13 +167,20 @@ class JobSerialExecutionService
                             return;
                         }
                         $this->processing[$runRequest->getLogId()] = $runRequest;
-                        Coroutine::create(function () use ($runRequest) {
+                        $failCid = Coroutine::create(function () use ($runRequest) {
                             try {
                                 $this->callbackReporter->failSafely($runRequest, CallbackMessage::COVER_EARLY);
                             } finally {
                                 unset($this->processing[$runRequest->getLogId()]);
                             }
                         });
+                        if ($failCid < 0) {
+                            try {
+                                $this->callbackReporter->failSafely($runRequest, CallbackMessage::COVER_EARLY);
+                            } finally {
+                                unset($this->processing[$runRequest->getLogId()]);
+                            }
+                        }
                     } else {
                         Coroutine::sleep(1);
                     }
@@ -184,8 +191,11 @@ class JobSerialExecutionService
                 $this->coverEarlyQueue->remove($jobId, $channel);
             }
         });
+        if ($pruneCid < 0) {
+            $this->stdoutLogger->error(sprintf('XXL-JOB JobId:%s failed to create cover early prune coroutine.', $jobId));
+        }
 
-        Coroutine::create(function () use ($jobId, $channel) {
+        $consumerCid = Coroutine::create(function () use ($jobId, $channel) {
             try {
                 while (true) {
                     $runRequest = $channel->pop(60);
@@ -241,6 +251,12 @@ class JobSerialExecutionService
                 $this->coverEarlyQueue->remove($jobId, $channel);
             }
         });
+        if ($consumerCid < 0) {
+            $requests = $this->coverEarlyQueue->drainAndRemove($jobId);
+            $message = sprintf('XXL-JOB JobId:%s failed to create cover early consumer coroutine.', $jobId);
+            $this->stdoutLogger->error($message);
+            $this->callbackReporter->failManySafely($requests, $message);
+        }
     }
 
     protected function loop(int $jobId): void
@@ -255,7 +271,7 @@ class JobSerialExecutionService
         $this->serialQueue->markStarted($jobId);
 
         // loop 只消费启动时的 Channel；kill 后重建的同 jobId Channel 属于新一代，不能混用
-        Coroutine::create(function () use ($jobId, $channel) {
+        $cid = Coroutine::create(function () use ($jobId, $channel) {
             try {
                 while (true) {
                     $runRequest = $channel->pop(60);
@@ -281,6 +297,12 @@ class JobSerialExecutionService
                 $this->serialQueue->remove($jobId, $channel);
             }
         });
+        if ($cid < 0) {
+            $requests = $this->serialQueue->drainAndRemove($jobId);
+            $message = sprintf('XXL-JOB JobId:%s failed to create serial execution coroutine.', $jobId);
+            $this->stdoutLogger->error($message);
+            $this->callbackReporter->failManySafely($requests, $message);
+        }
     }
 
     /**
@@ -310,6 +332,45 @@ class JobSerialExecutionService
             } catch (Throwable $throwable) {
                 // 清空旧串行队列时的回调失败不能阻断后续 kill 旧任务或投递新任务
                 $this->stdoutLogger->error(sprintf('XXL-JOB JobId:%s failed to callback drained serial queue: %s', $jobId, $throwable->getMessage()));
+            }
+        }
+    }
+
+    /**
+     * 排空队列后的批量失败回调放入后台协程，避免大量分片 HTTP 回调拖垮 /kill 的 ACK 超时窗口。
+     * 回调完成前仍计入 processing，确保优雅停机等待期间不会丢失这批通知。
+     *
+     * @param RunRequest[] $requests
+     */
+    protected function notifyKilledQueueRequests(array $requests): void
+    {
+        if ($requests === []) {
+            $this->callbackReporter->failManySafely([], CallbackMessage::KILLED_IN_QUEUE);
+            return;
+        }
+
+        foreach ($requests as $request) {
+            $this->processing[$request->getLogId()] = $request;
+        }
+
+        $cid = Coroutine::create(function () use ($requests): void {
+            try {
+                $this->callbackReporter->failManySafely($requests, CallbackMessage::KILLED_IN_QUEUE);
+            } finally {
+                foreach ($requests as $request) {
+                    unset($this->processing[$request->getLogId()]);
+                }
+            }
+        });
+
+        if ($cid < 0) {
+            // 协程创建失败时降级同步发送，避免排队日志永久停在 running
+            try {
+                $this->callbackReporter->failManySafely($requests, CallbackMessage::KILLED_IN_QUEUE);
+            } finally {
+                foreach ($requests as $request) {
+                    unset($this->processing[$request->getLogId()]);
+                }
             }
         }
     }

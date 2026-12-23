@@ -26,6 +26,8 @@ final class JobRun
 
     private bool $killReported = false;
 
+    private bool $cancelRequested = false;
+
     public function __construct(public readonly RunRequest $request)
     {
     }
@@ -43,5 +45,20 @@ final class JobRun
     public function isKillReported(): bool
     {
         return $this->killReported;
+    }
+
+    public function requestCancel(): void
+    {
+        $this->cancelRequested = true;
+    }
+
+    public function resetCancelRequest(): void
+    {
+        $this->cancelRequested = false;
+    }
+
+    public function isCancelRequested(): bool
+    {
+        return $this->cancelRequested;
     }
 }

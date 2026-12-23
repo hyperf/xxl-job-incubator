@@ -71,11 +71,19 @@ abstract class AbstractJobExecutor implements JobExecutorInterface
 
             $callback($request);
 
+            if ($jobRun?->isCancelRequested() ?? false) {
+                return;
+            }
             $this->jobExecutorLogger->info('Finished');
             $this->callbackReporter->success($request);
         } catch (ProcessSignaledException $e) {
             $message = sprintf('XXL-JOB: JobId:%s LogId:%s warning:%s', $request->getJobId(), $request->getLogId(), $e->getMessage());
             $this->stdoutLogger->warning($message);
+            if (! ($jobRun?->isKillReported() ?? false)) {
+                // 非主动 kill（如 OOM / 运维外部信号）终止脚本时必须补发失败回调，避免 Admin 永久停在 running
+                $this->jobExecutorLogger->error($message);
+                $this->callbackReporter->failSafely($request, $message);
+            }
         } catch (ProcessTimedOutException) {
             $msg = CallbackMessage::KILLED_RUNNING;
             $this->jobExecutorLogger->warning($msg);

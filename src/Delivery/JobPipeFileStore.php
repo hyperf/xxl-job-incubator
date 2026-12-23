@@ -79,18 +79,38 @@ class JobPipeFileStore
     public function cleanup(int $maxAgeSeconds = 300): void
     {
         $directory = $this->paths->pipeDir();
-        if (! is_dir($directory)) {
+        $deadline = time() - $maxAgeSeconds;
+
+        if (is_dir($directory)) {
+            $this->cleanupDirectoryFiles($directory, $deadline);
+        }
+
+        // $maxAgeSeconds < 0 通常用于单测强制清理当前实例目录，避免跨目录波及同机其他并发实例
+        if ($maxAgeSeconds < 0) {
             return;
         }
-        $deadline = time() - $maxAgeSeconds;
-        foreach (array_merge(
-            glob($directory . '/payload_*') ?: [],
-            glob($directory . '/reply_*') ?: [],
-            glob(sys_get_temp_dir() . '/xxl_job_pipe_*') ?: [],
-        ) as $path) {
-            // 只清理超过宽限期的文件，避免 dispatcher 重启时误删正在投递的新消息
-            if (is_file($path) && filemtime($path) < $deadline) {
-                @unlink($path);
+
+        $realCurrentDir = is_dir($directory) ? (realpath($directory) ?: $directory) : $directory;
+        foreach (glob(sys_get_temp_dir() . '/xxl_job_pipe_*') ?: [] as $path) {
+            if (is_file($path)) {
+                $mtime = @filemtime($path);
+                if ($mtime !== false && $mtime < $deadline) {
+                    @unlink($path);
+                }
+                continue;
+            }
+            if (! is_dir($path)) {
+                continue;
+            }
+            $realPath = realpath($path) ?: $path;
+            if ($realPath === $realCurrentDir) {
+                continue;
+            }
+            // 删除子文件会刷新父目录 mtime，必须在清理前采样目录 mtime
+            $dirMtime = @filemtime($path);
+            $this->cleanupDirectoryFiles($path, $deadline);
+            if ($dirMtime !== false && $dirMtime < $deadline && $this->isDirectoryEmpty($path)) {
+                @rmdir($path);
             }
         }
     }
@@ -112,5 +132,30 @@ class JobPipeFileStore
         if (! preg_match('/^[a-f0-9]{32}$/', $replyId)) {
             throw new XxlJobException('Invalid XXL-JOB kill reply id.');
         }
+    }
+
+    protected function cleanupDirectoryFiles(string $directory, int $deadline): void
+    {
+        foreach (array_merge(
+            glob($directory . '/payload_*') ?: [],
+            glob($directory . '/reply_*') ?: [],
+        ) as $path) {
+            // 只清理超过宽限期的文件，避免 dispatcher 重启时误删正在投递的新消息
+            if (is_file($path)) {
+                $mtime = @filemtime($path);
+                if ($mtime !== false && $mtime < $deadline) {
+                    @unlink($path);
+                }
+            }
+        }
+    }
+
+    protected function isDirectoryEmpty(string $directory): bool
+    {
+        $entries = @scandir($directory);
+        if (! is_array($entries)) {
+            return false;
+        }
+        return count(array_diff($entries, ['.', '..'])) === 0;
     }
 }

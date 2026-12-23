@@ -99,6 +99,51 @@ class ScriptExecutor extends AbstractJobExecutor
         }
         $logId = $currentLogId;
 
+        if ($jobRun !== null && ! $runProcess instanceof Process) {
+            $jobRun->requestCancel();
+            if ($msg !== '') {
+                $jobRun->markKillReported();
+            }
+            $deadline = microtime(true) + 2.0;
+            while (! $jobRun->process instanceof Process && microtime(true) < $deadline) {
+                $latestRun = $this->runningJobRegistry->get($jobId);
+                if ($latestRun === null || $latestRun->request->getLogId() !== $logId) {
+                    $this->runInfoStore->remove($jobId, $logId);
+                    if ($msg !== '') {
+                        JobContext::setJobLogId($logId);
+                        $this->jobExecutorLogger->warning($msg);
+                        $this->callbackReporter->failSafely($runRequest, $msg);
+                    }
+                    return true;
+                }
+                Coroutine::sleep(0.01);
+            }
+            $runProcess = $jobRun->process;
+            $info = $this->runInfoStore->get($jobId);
+            if (! $runProcess instanceof Process) {
+                $jobRun->resetCancelRequest();
+                if ($msg !== '') {
+                    $jobRun->resetKillReported();
+                }
+            }
+        } elseif ($jobRun === null
+            && $info !== []
+            && $info['executorType'] === JobRunInfoStore::TYPE_SCRIPT
+            && ($info['pid'] ?? null) === null
+            && $this->runInfoStore->isRun($info)) {
+            $deadline = microtime(true) + 2.0;
+            while (($info['pid'] ?? null) === null && microtime(true) < $deadline) {
+                Coroutine::sleep(0.01);
+                $info = $this->runInfoStore->get($jobId);
+                if ($info === [] || $info['logId'] !== $logId) {
+                    return true;
+                }
+                if (! $this->runInfoStore->isRun($info)) {
+                    break;
+                }
+            }
+        }
+
         $pid = $runProcess instanceof Process ? $runProcess->getPid() : ($info['pid'] ?? null);
         if (! $runProcess instanceof Process) {
             if ($info === [] || $info['executorType'] !== JobRunInfoStore::TYPE_SCRIPT) {
@@ -178,10 +223,20 @@ class ScriptExecutor extends AbstractJobExecutor
         $process = new Process($command, timeout: null);
         $jobRun = $this->resolveCurrentJobRun($request);
         try {
+            if ($jobRun?->isCancelRequested() ?? false) {
+                return;
+            }
             $this->runInfoStore->put($request, JobRunInfoStore::TYPE_SCRIPT);
+            if ($jobRun?->isCancelRequested() ?? false) {
+                return;
+            }
             $process->start();
             if ($jobRun !== null) {
                 $jobRun->process = $process;
+            }
+            if ($jobRun?->isCancelRequested() ?? false) {
+                $this->processTreeKiller->stopProcess($process);
+                return;
             }
             $pid = $process->getPid();
             // 短脚本可能已快速退出，getPid() 为 null 时交给 wait() 获取真实退出状态

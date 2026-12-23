@@ -26,6 +26,7 @@ use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Psr\Container\ContainerInterface;
+use RuntimeException;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
@@ -102,6 +103,53 @@ class JobExecutorProcess extends AbstractJobExecutor
         }
         $logId = $currentLogId;
 
+        if ($jobRun !== null && ! $runProcess instanceof Process) {
+            $jobRun->requestCancel();
+            if ($msg !== '') {
+                $jobRun->markKillReported();
+            }
+            $deadline = microtime(true) + 2.0;
+            while (! $jobRun->process instanceof Process && microtime(true) < $deadline) {
+                $latestRun = $this->runningJobRegistry->get($jobId);
+                if ($latestRun === null || $latestRun->request->getLogId() !== $logId) {
+                    // 启动协程已在 start 前看到取消标记并退出，或短任务已收尾
+                    $this->runInfoStore->remove($jobId, $logId);
+                    if ($msg !== '') {
+                        JobContext::setJobLogId($logId);
+                        $this->jobExecutorLogger->warning($msg);
+                        $this->callbackReporter->failSafely($runRequest, $msg);
+                    }
+                    return true;
+                }
+                Coroutine::sleep(0.01);
+            }
+            $runProcess = $jobRun->process;
+            $info = $this->runInfoStore->get($jobId);
+            if (! $runProcess instanceof Process) {
+                $jobRun->resetCancelRequest();
+                if ($msg !== '') {
+                    $jobRun->resetKillReported();
+                }
+            }
+        } elseif ($jobRun === null
+            && $info !== []
+            && $info['executorType'] === JobRunInfoStore::TYPE_PROCESS
+            && ($info['pid'] ?? null) === null
+            && $this->runInfoStore->isRun($info)) {
+            // 跨进程处于 put -> start -> updatePid 启动窗口时短暂等待 pid 发布，而非误判无法验证身份
+            $deadline = microtime(true) + 2.0;
+            while (($info['pid'] ?? null) === null && microtime(true) < $deadline) {
+                Coroutine::sleep(0.01);
+                $info = $this->runInfoStore->get($jobId);
+                if ($info === [] || $info['logId'] !== $logId) {
+                    return true;
+                }
+                if (! $this->runInfoStore->isRun($info)) {
+                    break;
+                }
+            }
+        }
+
         $pid = $runProcess instanceof Process ? $runProcess->getPid() : ($info['pid'] ?? null);
         if (! $runProcess instanceof Process) {
             if ($info === [] || $info['executorType'] !== JobRunInfoStore::TYPE_PROCESS) {
@@ -168,19 +216,29 @@ class JobExecutorProcess extends AbstractJobExecutor
         $command[] = '-l';
         $command[] = $request->getLogId();
         $this->stdoutLogger->debug('XXL-JOB execute commands:' . implode(' ', $command));
-        Coroutine::create(function () use ($command, $request) {
+        $cid = Coroutine::create(function () use ($command, $request) {
             $process = null;
             $failure = null;
             $jobRun = $this->resolveCurrentJobRun($request);
             try {
                 JobContext::setJobLogId($request->getLogId());
+                if ($jobRun?->isCancelRequested() ?? false) {
+                    return;
+                }
                 // 先发布请求再启动子进程，快速结束的子进程也不会读到旧 logId 或半截文件
                 $this->runInfoStore->put($request, JobRunInfoStore::TYPE_PROCESS);
+                if ($jobRun?->isCancelRequested() ?? false) {
+                    return;
+                }
                 $executorTimeout = $request->getExecutorTimeout();
                 $process = new Process($command, timeout: null);
                 $process->start();
                 if ($jobRun !== null) {
                     $jobRun->process = $process;
+                }
+                if ($jobRun?->isCancelRequested() ?? false) {
+                    $this->processTreeKiller->stopProcess($process);
+                    return;
                 }
                 $pid = $process->getPid();
                 // 进程可能快速退出，此时 getPid() 可以为 null；交给 wait() 获取真实退出状态而不是触发 TypeError
@@ -229,5 +287,8 @@ class JobExecutorProcess extends AbstractJobExecutor
                 }
             }
         });
+        if ($cid < 0) {
+            throw new RuntimeException('failed to create XXL-JOB process execution coroutine');
+        }
     }
 }

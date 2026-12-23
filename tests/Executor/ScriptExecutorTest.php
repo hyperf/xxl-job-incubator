@@ -14,8 +14,10 @@ namespace HyperfTest\XxlJob\Executor;
 
 use FilesystemIterator;
 use Hyperf\Contract\StdoutLoggerInterface;
+use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 use Hyperf\XxlJob\Executor\ScriptExecutor;
 use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
@@ -28,7 +30,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Hyperf\XxlJob\Executor\JobEventDispatcher;
+use Swoole\Coroutine;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Process;
 
@@ -131,6 +133,77 @@ class ScriptExecutorTest extends TestCase
                 $process->stop();
             }
         }
+    }
+
+    public function testExternalSignalCallbacksFailure(): void
+    {
+        if (! function_exists('posix_kill')) {
+            $this->markTestSkipped('External signal test requires posix_kill.');
+        }
+        $script = $this->directory . '/sleep.sh';
+        file_put_contents($script, 'sleep 30');
+        $reporter = m::mock(CallbackReporter::class);
+        $reporter->shouldNotReceive('success');
+        $reporter->shouldReceive('failSafely')
+            ->once()
+            ->with(m::type(RunRequest::class), m::pattern('/JobId:1 LogId:102/'));
+
+        $executor = $this->createExecutor($reporter);
+        $request = RunRequest::create(['jobId' => 1, 'logId' => 102, 'logDateTime' => 123456, 'glueType' => 'GLUE_SHELL']);
+        $jobRun = $this->registry->put($request);
+
+        $executor->runCommand($request, ['bash', $script]);
+
+        $deadline = microtime(true) + 5;
+        while ((! $jobRun->process instanceof Process || $jobRun->process->getPid() === null) && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertInstanceOf(Process::class, $jobRun->process);
+        $pid = $jobRun->process->getPid();
+        self::assertIsInt($pid);
+
+        posix_kill($pid, SIGKILL);
+
+        $deadline = microtime(true) + 5;
+        while ($this->registry->has(1) && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertFalse($this->registry->has(1));
+    }
+
+    public function testKillDuringStartupWindowSucceedsWithoutSuccessCallback(): void
+    {
+        $script = $this->directory . '/delayed.sh';
+        file_put_contents($script, 'sleep 30');
+        $reporter = m::mock(CallbackReporter::class);
+        $reporter->shouldNotReceive('success');
+        $reporter->shouldReceive('failSafely')
+            ->once()
+            ->with(m::type(RunRequest::class), CallbackMessage::STOP_BY_ADMIN);
+
+        $store = new class(new RuntimePaths($this->config), new ProcessInspector()) extends JobRunInfoStore {
+            public function put(RunRequest $request, string $executorType, ?int $pid = null): string
+            {
+                $path = parent::put($request, $executorType, $pid);
+                Coroutine::sleep(0.1);
+                return $path;
+            }
+        };
+        $executor = $this->createExecutor($reporter, $store);
+        $request = RunRequest::create(['jobId' => 1, 'logId' => 103, 'logDateTime' => 123456, 'glueType' => 'GLUE_SHELL']);
+        $this->registry->put($request);
+
+        $executor->runCommand($request, ['bash', $script]);
+        Coroutine::sleep(0.02);
+
+        self::assertTrue($executor->kill(1, 103, CallbackMessage::STOP_BY_ADMIN));
+
+        $deadline = microtime(true) + 5;
+        while ($this->registry->has(1) && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertFalse($this->registry->has(1));
+        self::assertFileDoesNotExist($this->store->getFilePath(1));
     }
 
     private function createExecutor(CallbackReporter $reporter, ?JobRunInfoStore $store = null): ScriptExecutor

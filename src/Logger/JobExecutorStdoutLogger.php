@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Hyperf\XxlJob\Logger;
 
 use Hyperf\XxlJob\Context\JobContext;
+use Stringable;
 
 class JobExecutorStdoutLogger extends AbstractLogger implements JobExecutorLoggerInterface
 {
@@ -27,18 +28,20 @@ class JobExecutorStdoutLogger extends AbstractLogger implements JobExecutorLogge
         }
         $jobIdMessage = 'XXL-JOB-LOG-ID: ' . JobContext::getJobLogId() . ' ';
         $message = $jobIdMessage . $message;
-        $keys = array_keys($context);
-        $tags = [];
-        foreach ($keys as $k => $key) {
-            if (in_array($key, $this->tags, true)) {
-                $tags[$key] = $context[$key];
-                unset($keys[$k]);
+
+        $tags = array_intersect_key($context, array_flip($this->tags));
+        $context = array_diff_key($context, $tags);
+
+        foreach ($context as $key => $value) {
+            if (is_object($value) && ! $value instanceof Stringable) {
+                $context[$key] = '<OBJECT> ' . $value::class;
+            } elseif (is_array($value)) {
+                $context[$key] = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '<ARRAY>';
             }
         }
-        $search = array_map(function ($key) {
-            return sprintf('{%s}', $key);
-        }, $keys);
-        $message = str_replace($search, $context, $this->getMessage((string) $message, $level, $tags));
+
+        $search = array_map(static fn ($key) => sprintf('{%s}', $key), array_keys($context));
+        $message = str_replace($search, array_values($context), $this->getMessage((string) $message, $level, $tags));
 
         $this->output->writeln($message);
     }
