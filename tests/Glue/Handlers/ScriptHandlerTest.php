@@ -41,8 +41,9 @@ class ScriptHandlerTest extends TestCase
             if (! is_dir($path)) {
                 return;
             }
-            foreach (glob($path . '/{*,.[!.]*,..?*}', GLOB_BRACE) ?: [] as $file) {
-                is_dir($file) ? $remove($file) : unlink($file);
+            foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $file) {
+                $fullPath = $path . DIRECTORY_SEPARATOR . $file;
+                is_dir($fullPath) ? $remove($fullPath) : unlink($fullPath);
             }
             rmdir($path);
         };

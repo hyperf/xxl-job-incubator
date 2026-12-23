@@ -39,8 +39,8 @@ class AtomicFileTest extends TestCase
             if (! is_dir($path)) {
                 return;
             }
-            foreach (glob($path . '/{*,.[!.]*,..?*}', GLOB_BRACE) ?: [] as $item) {
-                $remove($item);
+            foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $item) {
+                $remove($path . DIRECTORY_SEPARATOR . $item);
             }
             rmdir($path);
         };

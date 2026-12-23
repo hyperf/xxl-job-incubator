@@ -33,8 +33,8 @@ class FileLockTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->directory . '/{*,.[!.]*,..?*}', GLOB_BRACE) ?: [] as $file) {
-            unlink($file);
+        foreach (array_diff(scandir($this->directory) ?: [], ['.', '..']) as $file) {
+            unlink($this->directory . DIRECTORY_SEPARATOR . $file);
         }
         if (is_dir($this->directory)) {
             rmdir($this->directory);
