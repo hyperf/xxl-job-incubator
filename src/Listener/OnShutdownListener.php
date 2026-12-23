@@ -18,23 +18,22 @@ use Hyperf\Framework\Event\OnShutdown;
 use Hyperf\Server\Event\CoroutineServerStop;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Config;
-use Psr\Container\ContainerInterface;
+use Hyperf\XxlJob\Runtime\ExecutorState;
+use Throwable;
 
+/**
+ * @internal
+ */
 class OnShutdownListener implements ListenerInterface
 {
-    protected ContainerInterface $container;
-
-    protected StdoutLoggerInterface $logger;
-
     protected bool $processed = false;
 
-    protected Config $xxlConfig;
-
-    public function __construct(ContainerInterface $container)
-    {
-        $this->container = $container;
-        $this->logger = $container->get(StdoutLoggerInterface::class);
-        $this->xxlConfig = $container->get(Config::class);
+    public function __construct(
+        protected StdoutLoggerInterface $logger,
+        protected Config $xxlConfig,
+        protected ApiRequest $apiRequest,
+        protected ExecutorState $executorState,
+    ) {
     }
 
     public function listen(): array
@@ -52,14 +51,21 @@ class OnShutdownListener implements ListenerInterface
         }
         $this->processed = true;
 
-        if (! $this->xxlConfig->isEnable()) {
+        if (! $this->executorState->isEnabled($this->xxlConfig)) {
             return;
         }
-        $response = $this->container->get(ApiRequest::class)->registryRemove($this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl());
-        if ($response->getStatusCode() === 200) {
-            $this->logger->info(sprintf('Remove the XXL-JOB app name: %s url:%s is successful', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
-        } else {
-            $this->logger->error(sprintf('Failed to remove the XXL-JOB app name:%s url:%s', $this->xxlConfig->getAppName(), $this->xxlConfig->getClientUrl()));
+        $appName = $this->xxlConfig->getAppName();
+        $clientUrl = $this->executorState->resolveClientUrl($this->xxlConfig);
+        try {
+            $this->apiRequest->registryRemove($appName, $clientUrl);
+            $this->logger->info(sprintf('Remove the XXL-JOB app name: %s url:%s is successful', $appName, $clientUrl));
+        } catch (Throwable $throwable) {
+            $this->logger->error(sprintf(
+                'Failed to remove the XXL-JOB app name:%s url:%s with message: %s',
+                $appName,
+                $clientUrl,
+                $throwable->getMessage()
+            ));
         }
     }
 }

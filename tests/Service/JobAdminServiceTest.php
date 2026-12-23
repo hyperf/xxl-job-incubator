@@ -18,6 +18,7 @@ use GuzzleHttp\Psr7\Response as Psr7Response;
 use GuzzleHttp\RequestOptions;
 use Hyperf\Codec\Json;
 use Hyperf\XxlJob\Api\ApiRequest;
+use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Service\JobAdminService;
 use Mockery as m;
@@ -36,7 +37,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testAddJobReturnsNewJobId(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->with('POST', '/api/addJob', m::on(static function (array $options): bool {
@@ -64,7 +65,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testAddJobRejectsInvalidJobGroupWithoutRequest(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldNotReceive('request');
 
         $this->expectException(XxlJobException::class);
@@ -75,7 +76,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testAddJobRejectsMissingResponseData(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->andReturn($this->response(['code' => 200, 'msg' => null, 'data' => null]));
@@ -88,7 +89,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testUpdateJobRemovesJobGroupAndDefaultsStrings(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->with('POST', '/api/updateJob', m::on(static function (array $options): bool {
@@ -112,7 +113,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testUpdateJobRejectsInvalidIdWithoutRequest(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldNotReceive('request');
 
         $this->expectException(XxlJobException::class);
@@ -125,7 +126,7 @@ class JobAdminServiceTest extends TestCase
      */
     public function testSimpleActionsBuildIdBody(string $method, string $uri): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->with('POST', $uri, m::on(static fn (array $options): bool => $options[RequestOptions::JSON] === ['id' => 7]))
@@ -151,7 +152,7 @@ class JobAdminServiceTest extends TestCase
      */
     public function testSimpleActionsRejectInvalidIdWithoutRequest(string $method): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldNotReceive('request');
 
         $this->expectException(XxlJobException::class);
@@ -161,7 +162,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testTriggerJobOmitsEmptyOptionalFields(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->with('POST', '/api/triggerJob', m::on(static fn (array $options): bool => $options[RequestOptions::JSON] === ['id' => 7]))
@@ -174,7 +175,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testTriggerJobPassesOptionalFields(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->with('POST', '/api/triggerJob', m::on(static function (array $options): bool {
@@ -193,7 +194,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testAdminFailureThrowsWithMessage(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->andReturn($this->response(['code' => 500, 'msg' => 'invalid request, accessToken or appname invalid.']));
@@ -209,7 +210,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testRateLimitFailureMentionsRateLimit(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->andReturn($this->response(['code' => 502, 'msg' => 'Too many requests, please try again later.']));
@@ -222,7 +223,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testEmptyResponseThrows(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')->once()->andReturn(new Psr7Response(200, [], ''));
 
         $this->expectException(XxlJobException::class);
@@ -233,7 +234,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testInvalidJsonResponseThrows(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')->once()->andReturn(new Psr7Response(200, [], '<html>login</html>'));
 
         $this->expectException(XxlJobException::class);
@@ -244,7 +245,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testScalarJsonResponseThrows(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')->once()->andReturn(new Psr7Response(200, [], '1'));
 
         $this->expectException(XxlJobException::class);
@@ -255,7 +256,7 @@ class JobAdminServiceTest extends TestCase
 
     public function testGuzzleExceptionIsWrapped(): void
     {
-        $apiRequest = m::mock(ApiRequest::class);
+        $apiRequest = $this->createApiRequest();
         $apiRequest->shouldReceive('request')
             ->once()
             ->andThrow(new ConnectException('connection refused', new Psr7Request('POST', '/api/stopJob')));
@@ -267,6 +268,11 @@ class JobAdminServiceTest extends TestCase
             $this->assertStringContainsString('connection refused', $exception->getMessage());
             $this->assertInstanceOf(ConnectException::class, $exception->getPrevious());
         }
+    }
+
+    protected function createApiRequest(): ApiRequest&m\MockInterface
+    {
+        return m::mock(ApiRequest::class, [new Config()])->makePartial();
     }
 
     protected function response(array $body): Psr7Response

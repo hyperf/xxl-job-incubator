@@ -76,4 +76,9 @@ class GlueEnumTest extends TestCase
         $this->assertSame('', GlueEnum::getCmd(GlueEnum::BEAN));
         $this->assertSame('', GlueEnum::getSuffix(GlueEnum::BEAN));
     }
+
+    public function testDeprecatedStaticEnumsPropertyIsRemoved(): void
+    {
+        self::assertFalse(property_exists(GlueEnum::class, 'enums'));
+    }
 }

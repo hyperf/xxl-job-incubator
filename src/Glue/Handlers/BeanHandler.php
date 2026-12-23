@@ -12,49 +12,36 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Glue\Handlers;
 
-use Closure;
 use Hyperf\XxlJob\Annotation\XxlJob;
+use Hyperf\XxlJob\Executor\ExecutorResolver;
+use Hyperf\XxlJob\Handler\JobHandlerInvoker;
+use Hyperf\XxlJob\Handler\JobHandlerManager;
 use Hyperf\XxlJob\Requests\RunRequest;
 
-class BeanHandler extends AbstractGlueHandler implements GlueHandlerInterface
+/**
+ * @internal
+ */
+class BeanHandler implements GlueHandlerInterface
 {
+    public function __construct(
+        protected JobHandlerManager $jobHandlerManager,
+        protected ExecutorResolver $executorResolver,
+        protected JobHandlerInvoker $jobHandlerInvoker,
+    ) {
+    }
+
     public function handle(RunRequest $request)
     {
         $executorHandler = $request->getExecutorHandler();
         $jobDefinition = $this->jobHandlerManager->getJobHandlers($executorHandler);
-        $this->executionMode($request, $jobDefinition);
-    }
-
-    protected function executionMode($request, $jobDefinition): void
-    {
-        switch ($jobDefinition->getExecutionMode()) {
-            case XxlJob::COROUTINE:
-                $this->jobExecutorCoroutine->run($request, $this->executeCallable($jobDefinition));
-                break;
-            case XxlJob::PROCESS:
-                $this->jobExecutorProcess->run($request, null);
-                break;
-            default:
+        $executionMode = $jobDefinition->getExecutionMode();
+        if ($executionMode !== XxlJob::COROUTINE && $executionMode !== XxlJob::PROCESS) {
+            return;
         }
-    }
-
-    protected function executeCallable($jobDefinition): Closure
-    {
-        return function (RunRequest $request) use ($jobDefinition) {
-            $jobInstance = $this->container->get($jobDefinition->getClass());
-            $init = $jobDefinition->getInit();
-            $method = $jobDefinition->getMethod();
-            $destroy = $jobDefinition->getDestroy();
-
-            if (! empty($init) && method_exists($jobInstance, $init)) {
-                $jobInstance->{$init}($request);
-            }
-
-            $jobInstance->{$method}($request);
-
-            if (! empty($destroy) && method_exists($jobInstance, $destroy)) {
-                $jobInstance->{$destroy}($request);
-            }
-        };
+        $executor = $this->executorResolver->resolveForMode($executionMode);
+        $callback = $executionMode === XxlJob::COROUTINE
+            ? $this->jobHandlerInvoker->createCallable($jobDefinition)
+            : null;
+        $executor->run($request, $callback);
     }
 }

@@ -12,17 +12,13 @@ declare(strict_types=1);
 
 namespace HyperfTest\XxlJob\Glue\Handlers;
 
-use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Executor\ScriptExecutor;
 use Hyperf\XxlJob\Glue\Handlers\ScriptHandler;
-use Hyperf\XxlJob\Handler\JobHandlerManager;
-use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobExecutorCoroutine;
-use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
-use Psr\Container\ContainerInterface;
 
 /**
  * @internal
@@ -41,51 +37,61 @@ class ScriptHandlerTest extends TestCase
     protected function tearDown(): void
     {
         m::close();
-        foreach (glob($this->directory . '/glue_scripts/*') ?: [] as $file) {
-            unlink($file);
-        }
-        if (is_dir($this->directory . '/glue_scripts')) {
-            rmdir($this->directory . '/glue_scripts');
-        }
-        rmdir($this->directory);
+        $remove = function (string $path) use (&$remove): void {
+            if (! is_dir($path)) {
+                return;
+            }
+            foreach (array_diff(scandir($path) ?: [], ['.', '..']) as $file) {
+                $fullPath = $path . DIRECTORY_SEPARATOR . $file;
+                is_dir($fullPath) ? $remove($fullPath) : unlink($fullPath);
+            }
+            rmdir($path);
+        };
+        $remove($this->directory);
     }
 
-    public function testConcurrentGlueTypesDoNotPolluteEachOther(): void
+    public function testWritesScriptAtomicallyAndDispatchesCommandPerGlueType(): void
     {
         $config = new Config();
         $config->setLogFileDir($this->directory . '/logs/');
-        $container = m::mock(ContainerInterface::class);
-        $container->shouldReceive('get')->with(Config::class)->andReturn($config);
-        $callbacks = [];
-        $executorCoroutine = m::mock(JobExecutorCoroutine::class);
-        $executorCoroutine->shouldReceive('executeCoroutine')
+        $commands = [];
+        $scriptExecutor = m::mock(ScriptExecutor::class);
+        $scriptExecutor->shouldReceive('runCommand')
             ->twice()
-            ->andReturnUsing(static function (RunRequest $request, callable $callback) use (&$callbacks): int {
-                $callbacks[$request->getLogId()] = $callback;
-                return 1;
+            ->andReturnUsing(static function (RunRequest $request, array $command) use (&$commands): void {
+                $commands[] = [$request->getGlueType(), $command];
             });
-        $handler = new class($container, m::mock(JobHandlerManager::class), m::mock(JobExecutorLoggerInterface::class), m::mock(StdoutLoggerInterface::class), m::mock(JobExecutorProcess::class), $executorCoroutine) extends ScriptHandler {
-            public array $commands = [];
 
-            protected function executeCmd(string $filePath, RunRequest $request): void
-            {
-                $this->commands[] = [$filePath, $request->getGlueType()];
-            }
-        };
+        $handler = new ScriptHandler(new RuntimePaths($config), $scriptExecutor);
         $shell = $this->createRunRequest(1, 101, 'GLUE_SHELL');
         $python = $this->createRunRequest(2, 102, 'GLUE_PYTHON');
 
-        // 先让两个 handle 共用同一实例，再执行第一个闭包，稳定复现旧实现的属性覆盖
         $handler->handle($shell);
         $handler->handle($python);
-        $callbacks[101]($shell);
-        $callbacks[102]($python);
 
-        self::assertCount(2, $handler->commands);
-        self::assertSame('GLUE_SHELL', $handler->commands[0][1]);
-        self::assertTrue(str_ends_with($handler->commands[0][0], '1-1000.sh'));
-        self::assertSame('GLUE_PYTHON', $handler->commands[1][1]);
-        self::assertTrue(str_ends_with($handler->commands[1][0], '2-1000.py'));
+        self::assertCount(2, $commands);
+        self::assertSame('GLUE_SHELL', $commands[0][0]);
+        self::assertSame('bash', $commands[0][1][0]);
+        self::assertTrue(str_ends_with($commands[0][1][1], '1-1000.sh'));
+        self::assertFileExists($commands[0][1][1]);
+        self::assertSame('echo test', file_get_contents($commands[0][1][1]));
+
+        self::assertSame('GLUE_PYTHON', $commands[1][0]);
+        self::assertSame('python', $commands[1][1][0]);
+        self::assertTrue(str_ends_with($commands[1][1][1], '2-1000.py'));
+        self::assertFileExists($commands[1][1][1]);
+    }
+
+    public function testIgnoresNonScriptGlueType(): void
+    {
+        $config = new Config();
+        $config->setLogFileDir($this->directory . '/logs/');
+        $scriptExecutor = m::mock(ScriptExecutor::class);
+        $scriptExecutor->shouldNotReceive('runCommand');
+
+        $handler = new ScriptHandler(new RuntimePaths($config), $scriptExecutor);
+        $handler->handle($this->createRunRequest(1, 101, 'BEAN'));
+        $this->addToAssertionCount(1);
     }
 
     private function createRunRequest(int $jobId, int $logId, string $glueType): RunRequest

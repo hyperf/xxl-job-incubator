@@ -18,11 +18,12 @@ class JobLogFileObject extends SplFileObject
 {
     public function getContent(int $from, int $limit): LogContent
     {
+        $from = max(0, $from);
         $this->seek($from);
         $content = '';
         while (! $this->eof()) {
             $current = $this->current();
-            if (empty($current) || ($limit !== -1 && ($this->key() - $from) >= $limit)) {
+            if ($current === '' || $current === false || ($limit !== -1 && ($this->key() - $from) >= $limit)) {
                 break;
             }
             $content .= $current;

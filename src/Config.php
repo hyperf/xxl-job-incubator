@@ -12,6 +12,11 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob;
 
+/**
+ * XXL-JOB 执行器配置对象。
+ *
+ * 所有 setter 仅供 ConfigFactory 与测试使用，业务代码与内部服务应将其视为只读。
+ */
 class Config
 {
     private bool $enable = false;
@@ -209,6 +214,14 @@ class Config
     public function getLogFileDir(): string
     {
         return $this->logFileDir;
+    }
+
+    public function getNormalizedLogFileDir(): string
+    {
+        if ($this->logFileDir === '') {
+            return '';
+        }
+        return rtrim($this->logFileDir, '/\\') . DIRECTORY_SEPARATOR;
     }
 
     public function setLogFileDir(string $logFileDir): void

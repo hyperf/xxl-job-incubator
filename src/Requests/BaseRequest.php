@@ -12,21 +12,14 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Requests;
 
-use JetBrains\PhpStorm\Pure;
-use ReflectionProperty;
-
 class BaseRequest
 {
-    #[Pure]
     public static function create(array $data = []): static
     {
         $obj = new static();
         foreach ($data as $k => $v) {
-            if (! property_exists($obj, $k)) {
-                continue;
-            }
-            // admin 可能显式返回 null：有声明默认值的字段沿用默认值，必填字段仍保留类型校验
-            if ($v === null && (new ReflectionProperty($obj, $k))->hasDefaultValue()) {
+            // 忽略 null、非字符串键和以 _ 开头的内部属性，默认沿用属性声明值
+            if ($v === null || ! is_string($k) || str_starts_with($k, '_') || ! property_exists($obj, $k)) {
                 continue;
             }
             $obj->{$k} = $v;

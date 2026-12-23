@@ -6,6 +6,7 @@ namespace HyperfTest\XxlJob\Middleware;
 
 use Hyperf\HttpServer\Contract\ResponseInterface as HttpResponse;
 use Hyperf\XxlJob\Config;
+use Hyperf\XxlJob\Context\JobContext;
 use Hyperf\XxlJob\Middleware\AuthMiddleware;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
@@ -311,5 +312,30 @@ class AuthMiddlewareTest extends TestCase
         $result = $middleware->process($request, $handler);
 
         $this->assertSame($jsonResponse, $result);
+    }
+
+    public function testHandlesNonIntegerLogIdAndNonArrayBodyGracefully(): void
+    {
+        $config = new Config();
+        $config->setAccessToken('secret-token');
+        $config->setAppName('my-app');
+        $container = m::mock(ContainerInterface::class);
+        $middleware = new AuthMiddleware($container, $config);
+
+        foreach ([
+            [['logId' => '9876'], 9876],
+            [['logId' => ['bad']], null],
+            [null, null],
+        ] as [$body, $expectedLogId]) {
+            $request = m::mock(ServerRequestInterface::class);
+            $handler = m::mock(RequestHandlerInterface::class);
+            $request->shouldReceive('getHeaderLine')->with('XXL-JOB-ACCESS-TOKEN')->once()->andReturn('secret-token');
+            $request->shouldReceive('getHeaderLine')->with('XXL-JOB-APPNAME')->once()->andReturn('my-app');
+            $request->shouldReceive('getParsedBody')->once()->andReturn($body);
+            $handler->shouldReceive('handle')->with($request)->once()->andReturn(m::mock(ResponseInterface::class));
+
+            $middleware->process($request, $handler);
+            self::assertSame($expectedLogId, JobContext::getJobLogId());
+        }
     }
 }

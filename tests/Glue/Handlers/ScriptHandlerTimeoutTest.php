@@ -14,27 +14,29 @@ namespace HyperfTest\XxlJob\Glue\Handlers;
 
 use FilesystemIterator;
 use Hyperf\Contract\StdoutLoggerInterface;
-use Hyperf\XxlJob\Api\ApiRequest;
+use Hyperf\XxlJob\Api\CallbackMessage;
+use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Event\AfterJobRun;
 use Hyperf\XxlJob\Event\BeforeJobRun;
-use Hyperf\XxlJob\Glue\Handlers\ScriptHandler;
-use Hyperf\XxlJob\Handler\JobHandlerManager;
+use Hyperf\XxlJob\Executor\ScriptExecutor;
+use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
+use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
+use Hyperf\XxlJob\Infrastructure\Os\ProcessTreeKiller;
 use Hyperf\XxlJob\Logger\JobExecutorLoggerInterface;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobExecutorCoroutine;
-use Hyperf\XxlJob\Service\Executor\JobExecutorProcess;
-use Hyperf\XxlJob\Service\Executor\JobRunContent;
+use Hyperf\XxlJob\Runtime\JobRunInfoStore;
+use Hyperf\XxlJob\Runtime\RunningJobRegistry;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
-use ReflectionClass;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 
 /**
  * @internal
- * @covers \Hyperf\XxlJob\Glue\Handlers\ScriptHandler
- * @covers \Hyperf\XxlJob\Service\Executor\AbstractJobExecutor
+ * @covers \Hyperf\XxlJob\Executor\AbstractJobExecutor
+ * @covers \Hyperf\XxlJob\Executor\ScriptExecutor
  */
 class ScriptHandlerTimeoutTest extends TestCase
 {
@@ -49,12 +51,6 @@ class ScriptHandlerTimeoutTest extends TestCase
     protected function tearDown(): void
     {
         m::close();
-        $ref = new ReflectionClass(JobRunContent::class);
-        foreach (['content', 'channels'] as $name) {
-            $property = $ref->getProperty($name);
-            $property->setAccessible(true);
-            $property->setValue(null, []);
-        }
         $remove = function (string $path) use (&$remove): void {
             if (! is_dir($path)) {
                 return;
@@ -71,36 +67,40 @@ class ScriptHandlerTimeoutTest extends TestCase
     {
         $config = new Config();
         $config->setLogFileDir($this->directory . '/logs/');
+        $registry = new RunningJobRegistry();
+        $store = new JobRunInfoStore(new RuntimePaths($config), new ProcessInspector());
         $stdoutLogger = m::mock(StdoutLoggerInterface::class);
         $stdoutLogger->shouldReceive('warning')->once();
         $stdoutLogger->shouldNotReceive('error');
-        $apiRequest = m::mock(ApiRequest::class);
-        $apiRequest->shouldReceive('callback')
+        $callbackReporter = m::mock(CallbackReporter::class);
+        $callbackReporter->shouldReceive('fail')
             ->once()
-            ->with(100, 123456, 500, 'scheduling center kill job. [job running, killed]')
-            ->andReturnNull();
+            ->with(m::type(RunRequest::class), CallbackMessage::KILLED_RUNNING);
         $jobLogger = m::mock(JobExecutorLoggerInterface::class);
         $jobLogger->shouldReceive('info')->byDefault();
-        $jobLogger->shouldReceive('warning')->once()->with('scheduling center kill job. [job running, killed]');
+        $jobLogger->shouldReceive('warning')->once()->with(CallbackMessage::KILLED_RUNNING);
         $jobLogger->shouldNotReceive('error');
-        $eventDispatcher = m::mock(EventDispatcherInterface::class);
+        $eventDispatcher = m::mock(JobEventDispatcher::class);
         $eventDispatcher->shouldReceive('dispatch')->once()->with(m::type(BeforeJobRun::class));
         $eventDispatcher->shouldReceive('dispatch')->once()->with(m::type(AfterJobRun::class));
         $container = m::mock(ContainerInterface::class);
         // 命中通用 Throwable 分支才会读取 Formatter；本测试必须避开该分支
         $container->shouldNotReceive('has');
-        $processExecutor = new JobExecutorProcess($container, $stdoutLogger, $apiRequest, $jobLogger, $config, $eventDispatcher);
-        $handlerContainer = m::mock(ContainerInterface::class);
-        $handlerContainer->shouldReceive('get')->once()->with(Config::class)->andReturn($config);
-        $coroutineExecutor = new JobExecutorCoroutine($container, $stdoutLogger, $apiRequest, $jobLogger, $config, $eventDispatcher);
-        $handler = new class($handlerContainer, m::mock(JobHandlerManager::class), $jobLogger, $stdoutLogger, $processExecutor, $coroutineExecutor) extends ScriptHandler {
-            public function executeCommand(string $filePath, RunRequest $request): void
-            {
-                $this->executeCmd($filePath, $request);
-            }
-        };
+
+        $executor = new ScriptExecutor(
+            $container,
+            $stdoutLogger,
+            $callbackReporter,
+            $jobLogger,
+            $config,
+            $eventDispatcher,
+            $registry,
+            $store,
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
+        );
+        $pidFile = $this->directory . '/child.pid';
         $script = $this->directory . '/sleep.sh';
-        file_put_contents($script, 'sleep 3');
+        file_put_contents($script, sprintf("sleep 30 &\necho \$! > %s\nwait\n", escapeshellarg($pidFile)));
         $request = RunRequest::create([
             'jobId' => 1,
             'logId' => 100,
@@ -108,13 +108,23 @@ class ScriptHandlerTimeoutTest extends TestCase
             'glueType' => 'GLUE_SHELL',
             'executorTimeout' => 1,
         ]);
-        JobRunContent::setJobId(1, $request);
+        $registry->put($request);
+        $inspector = new ProcessInspector();
+        $childPid = 0;
+        try {
+            $executor->execute($request, static function (RunRequest $request) use ($executor, $script): void {
+                $executor->executeScriptProcess($request, ['bash', $script]);
+            });
 
-        $coroutineExecutor->execute($request, static function (RunRequest $request) use ($handler, $script): void {
-            $handler->executeCommand($script, $request);
-        });
-
-        self::assertFalse(JobRunContent::has(1));
-        self::assertFileDoesNotExist($config->getLogFileDir() . 'jobId_1.info');
+            $childPid = (int) trim((string) file_get_contents($pidFile));
+            self::assertGreaterThan(0, $childPid);
+            self::assertNull($inspector->readStartTime($childPid), 'Timed-out script left a background child process behind.');
+            self::assertFalse($registry->has(1));
+            self::assertFileDoesNotExist($config->getLogFileDir() . 'jobId_1.info');
+        } finally {
+            if ($childPid > 0 && $inspector->readStartTime($childPid) !== null) {
+                posix_kill($childPid, 9);
+            }
+        }
     }
 }

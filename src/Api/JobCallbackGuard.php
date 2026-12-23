@@ -12,15 +12,18 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Api;
 
-use Hyperf\Coroutine\Coroutine;
-use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Exception\XxlJobException;
+use Hyperf\XxlJob\Infrastructure\Filesystem\AtomicFile;
+use Hyperf\XxlJob\Infrastructure\Filesystem\FileLock;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Psr\Http\Message\ResponseInterface;
-use Throwable;
 
+/**
+ * @internal
+ */
 class JobCallbackGuard
 {
-    public function __construct(protected Config $config)
+    public function __construct(protected RuntimePaths $paths)
     {
     }
 
@@ -40,14 +43,12 @@ class JobCallbackGuard
                 $orderedIds[] = $logId;
             }
         }
-        $directory = $this->config->getLogFileDir();
+        $directory = $this->paths->logDir();
         if ($directory === '') {
             // 未配置文件日志目录时保留原有直发行为，避免把标记写到进程工作目录
             return $callback($orderedIds);
         }
-        if (! is_dir($directory) && ! @mkdir($directory, 0755, true) && ! is_dir($directory)) {
-            throw new XxlJobException(sprintf('Failed to create XXL-JOB callback guard directory: %s.', $directory));
-        }
+        AtomicFile::ensureDir($directory);
 
         $lockIds = $orderedIds;
         sort($lockIds, SORT_NUMERIC);
@@ -55,7 +56,7 @@ class JobCallbackGuard
         try {
             // 多回调按固定顺序加锁，避免不同批次以相反顺序持锁形成死锁
             foreach ($lockIds as $logId) {
-                $handles[$logId] = $this->acquire($directory, $logId);
+                $handles[$logId] = $this->acquire($logId);
             }
             $pendingIds = [];
             foreach ($orderedIds as $logId) {
@@ -75,33 +76,14 @@ class JobCallbackGuard
             return $response;
         } finally {
             foreach ($handles as $handle) {
-                flock($handle, LOCK_UN);
-                fclose($handle);
+                FileLock::release($handle);
             }
         }
     }
 
-    protected function acquire(string $directory, int $logId)
+    protected function acquire(int $logId)
     {
-        $path = $directory . sprintf('logId_%s.callback', $logId);
-        $handle = @fopen($path, 'c+');
-        if ($handle === false) {
-            throw new XxlJobException(sprintf('Failed to open XXL-JOB callback guard: %s.', $path));
-        }
-        try {
-            $deadline = microtime(true) + 15;
-            while (! flock($handle, LOCK_EX | LOCK_NB)) {
-                if (microtime(true) >= $deadline) {
-                    throw new XxlJobException(sprintf('Timed out locking XXL-JOB callback guard: %s.', $path));
-                }
-                // 非阻塞锁加协程睡眠，避免父子进程竞争时把整个 worker 阻塞在 flock 上
-                Coroutine::sleep(0.01);
-            }
-            return $handle;
-        } catch (Throwable $throwable) {
-            fclose($handle);
-            throw $throwable;
-        }
+        return FileLock::acquire($this->paths->callbackMarker($logId), 'c+', 15.0);
     }
 
     protected function isCompleted($handle): bool

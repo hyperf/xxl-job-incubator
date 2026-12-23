@@ -12,99 +12,98 @@ declare(strict_types=1);
 
 namespace HyperfTest\XxlJob\Service;
 
+use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Engine\Channel;
-use Hyperf\XxlJob\Api\ApiRequest;
+use Hyperf\XxlJob\Api\CallbackMessage;
+use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Enum\ExecutorBlockStrategyEnum;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Glue\GlueHandlerManager;
-use Hyperf\XxlJob\Handler\JobHandlerManager;
-use Hyperf\XxlJob\Process\JobDispatcherProcess;
+use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
 use Hyperf\XxlJob\Requests\RunRequest;
-use Hyperf\XxlJob\Service\Executor\JobRunContent;
+use Hyperf\XxlJob\Runtime\DispatcherState;
+use Hyperf\XxlJob\Runtime\JobRunInfoStore;
+use Hyperf\XxlJob\Runtime\RunningJobRegistry;
+use Hyperf\XxlJob\Runtime\RuntimePaths;
+use Hyperf\XxlJob\Service\CoverEarlyQueue;
+use Hyperf\XxlJob\Service\JobKiller;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
+use Hyperf\XxlJob\Service\SerialQueue;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
-use Psr\Container\ContainerInterface;
 use ReflectionClass;
+use RuntimeException;
 use Swoole\Coroutine;
 
 /**
  * @internal
+ * @covers \Hyperf\XxlJob\Service\CoverEarlyQueue
  * @covers \Hyperf\XxlJob\Service\JobSerialExecutionService
+ * @covers \Hyperf\XxlJob\Service\SerialQueue
  */
 class JobSerialExecutionServiceTest extends TestCase
 {
-    private ContainerInterface&m\MockInterface $container;
-
     private GlueHandlerManager&m\MockInterface $glueHandlerManager;
 
-    private JobHandlerManager&m\MockInterface $jobHandlerManager;
+    private CallbackReporter&m\MockInterface $callbackReporter;
 
-    private ApiRequest&m\MockInterface $apiRequest;
+    private JobKiller&m\MockInterface $jobKiller;
 
-    private Config $config;
+    private RunningJobRegistry $runningJobRegistry;
+
+    private JobRunInfoStore $runInfoStore;
+
+    private DispatcherState $dispatcherState;
+
+    private m\MockInterface&StdoutLoggerInterface $stdoutLogger;
 
     protected function setUp(): void
     {
-        $this->container = m::mock(ContainerInterface::class);
+        $config = new Config();
         $this->glueHandlerManager = m::mock(GlueHandlerManager::class);
-        $this->jobHandlerManager = m::mock(JobHandlerManager::class);
-        $this->apiRequest = m::mock(ApiRequest::class);
-        $this->config = new Config();
+        $this->callbackReporter = m::mock(CallbackReporter::class);
+        $this->jobKiller = m::mock(JobKiller::class);
+        $this->runningJobRegistry = new RunningJobRegistry();
+        $this->runInfoStore = new JobRunInfoStore(new RuntimePaths($config), new ProcessInspector());
+        $this->dispatcherState = new DispatcherState();
+        $this->stdoutLogger = m::mock(StdoutLoggerInterface::class);
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->with([], CallbackMessage::KILLED_IN_QUEUE)
+            ->byDefault();
     }
 
     protected function tearDown(): void
     {
         m::close();
-        $this->resetJobRunContent();
-        JobDispatcherProcess::setAcceptingJobs(true);
     }
 
-    // ──────────────────────────────────────────────
-    //  Kill 路径测试
-    // ──────────────────────────────────────────────
-
-    /**
-     * killJobId > 0 且 JobRunContent 中存在对应 job：
-     * 应依次调用 sendKillMsg、remove、kill。
-     */
     public function testKillJobWithRunningTask(): void
     {
         $runRequest = $this->createRunRequest(99);
-        JobRunContent::setJobId(99, $runRequest);
+        $this->runningJobRegistry->put($runRequest);
 
-        $service = $this->createService();
-
-        $service->shouldReceive('sendKillMsg')->with(99)->once()->globally()->ordered();
-        $service->shouldReceive('remove')->with(99)->once()->globally()->ordered();
-        $service->shouldReceive('kill')
-            ->with(99, 100, 'Job toStop, stopReason:scheduling center kill job.')
-            ->once()->andReturnTrue()->globally()->ordered();
-
-        // pushJob / callback 不应在 kill 路径中被调用
-        $service->shouldNotReceive('pushJob');
-        $service->shouldNotReceive('callback');
+        $service = $this->createRealService();
+        $this->jobKiller->shouldReceive('kill')
+            ->with(99, 100, CallbackMessage::STOP_BY_ADMIN)
+            ->once()
+            ->andReturnTrue();
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([], CallbackMessage::KILLED_IN_QUEUE);
+        $this->callbackReporter->shouldNotReceive('fail');
 
         $service->handle(killJobId: 99);
         $this->addToAssertionCount(1);
     }
 
-    /**
-     * killJobId > 0 但本地 JobRunContent 中没有对应 job：
-     * 仍应调用 kill 查询共享运行态，不能因为本地为空就直接假定无需终止。
-     */
     public function testKillJobWithoutRunningTask(): void
     {
-        $service = $this->createService();
-
-        $service->shouldReceive('sendKillMsg')->with(99)->once();
-        $service->shouldReceive('remove')->with(99)->once();
-        $service->shouldReceive('kill')
-            ->with(99, 0, 'Job toStop, stopReason:scheduling center kill job.')
+        $service = $this->createRealService();
+        $this->jobKiller->shouldReceive('kill')
+            ->with(99, 0, CallbackMessage::STOP_BY_ADMIN)
             ->once()
             ->andReturnTrue();
-        $service->shouldNotReceive('pushJob');
 
         $service->handle(killJobId: 99);
         $this->addToAssertionCount(1);
@@ -112,217 +111,116 @@ class JobSerialExecutionServiceTest extends TestCase
 
     public function testKillFailureIsReported(): void
     {
-        JobRunContent::setJobId(99, $this->createRunRequest(99));
-        $service = $this->createService();
-        $service->shouldReceive('kill')->once()->andReturnFalse();
+        $this->runningJobRegistry->put($this->createRunRequest(99));
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnFalse();
 
         $this->expectException(XxlJobException::class);
-        $service->handle(killJobId: 99);
+        $this->createRealService()->handle(killJobId: 99);
     }
 
-    /**
-     * killJobId > 0 优先级高于 runRequest：
-     * 即使传入了 runRequest，也应走 kill 路径。
-     */
     public function testKillJobIdTakesPriorityOverRunRequest(): void
     {
         $runRequest = $this->createRunRequest(99);
-        JobRunContent::setJobId(99, $runRequest);
+        $this->runningJobRegistry->put($runRequest);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
 
-        $service = $this->createService();
-
-        $service->shouldReceive('sendKillMsg')->with(99)->once();
-        $service->shouldReceive('remove')->with(99)->once();
-        $service->shouldReceive('kill')->once()->andReturnTrue();
-        $service->shouldNotReceive('pushJob');
-
-        $service->handle($runRequest, 99);
+        $this->createRealService()->handle($runRequest, 99);
         $this->addToAssertionCount(1);
     }
 
-    // ──────────────────────────────────────────────
-    //  Discard Later（丢弃后续调度）测试
-    // ──────────────────────────────────────────────
-
-    /**
-     * 策略 = DISCARD_LATER，且已有 job 在运行：
-     * 应调用 callback(500, 'Discard Later')，不调用 pushJob。
-     */
     public function testDiscardLaterWhenJobRunning(): void
     {
         $runRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::DISCARD_LATER);
-        JobRunContent::setJobId(1, $this->createRunRequest(1));
+        $this->runningJobRegistry->put($this->createRunRequest(1));
+        $this->callbackReporter->shouldReceive('fail')
+            ->once()
+            ->with($runRequest, CallbackMessage::DISCARD_LATER);
 
-        $service = $this->createService();
-
-        $service->shouldReceive('callback')
-            ->with(
-                m::on(fn (RunRequest $r) => $r->getJobId() === 1),
-                500,
-                'block strategy effect：Discard Later'
-            )
-            ->once();
-        $service->shouldNotReceive('pushJob');
-
-        $service->handle($runRequest);
+        $this->createRealService()->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
-    /**
-     * 策略 = DISCARD_LATER，但没有 job 在运行：
-     * 应走默认串行执行路径（pushJob）。
-     */
     public function testDiscardLaterWhenNoRunningJob(): void
     {
         $runRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::DISCARD_LATER);
-
-        $service = $this->createService();
-
-        $service->shouldNotReceive('callback');
+        $service = $this->createPartialService();
+        $this->callbackReporter->shouldNotReceive('fail');
         $service->shouldReceive('pushJob')->with(1, $runRequest)->once();
 
         $service->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
-    // ──────────────────────────────────────────────
-    //  Cover Early（覆盖之前调度）测试
-    // ──────────────────────────────────────────────
-
-    /**
-     * 策略 = COVER_EARLY，Channel push 成功：
-     * 应调用 coverEarlyJobLoop，不调用 pushJob。
-     */
     public function testCoverEarlySuccess(): void
     {
         $runRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY);
-
-        $service = $this->createService();
-
-        $service->shouldReceive('coverEarlyJobLoop')
-            ->with('coverEarlyJob_1')
-            ->once();
+        $service = $this->createPartialService();
+        $service->shouldReceive('coverEarlyJobLoop')->with(1)->once();
         $service->shouldNotReceive('pushJob');
-        $service->shouldNotReceive('callback');
+        $this->callbackReporter->shouldNotReceive('fail');
 
         $service->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
-    /**
-     * 策略 = COVER_EARLY，Channel 已满导致 push 失败：
-     * 应调用 callback(500, '...queue is full...')。
-     */
     public function testCoverEarlyChannelFull(): void
     {
         $runRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY);
+        $service = $this->createPartialService();
 
-        $service = $this->createService();
-
-        // 用真实 Channel 预填充至满（容量 500），模拟队列满场景
         $fullChannel = new Channel(500);
         for ($i = 0; $i < 500; ++$i) {
             $fullChannel->push(RunRequest::create(['jobId' => $i]), 0.1);
         }
-        $this->injectChannel($service, 'coverEarlyJob_1', $fullChannel);
+        $this->getCoverEarlyQueue($service)->setChannel(1, $fullChannel);
 
-        $service->shouldReceive('callback')
-            ->with(
-                m::on(fn (RunRequest $r) => $r->getJobId() === 1),
-                500,
-                'CoverEarly job queue is full, please try again later.'
-            )
-            ->once();
+        $this->callbackReporter->shouldReceive('fail')
+            ->once()
+            ->with($runRequest, CallbackMessage::COVER_EARLY_QUEUE_FULL);
         $service->shouldNotReceive('coverEarlyJobLoop');
-        $service->shouldNotReceive('pushJob');
 
         $service->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
-    // ──────────────────────────────────────────────
-    //  Serial Execution（串行执行，默认策略）测试
-    // ──────────────────────────────────────────────
-
-    /**
-     * 默认策略（SERIAL_EXECUTION）：应调用 pushJob。
-     */
     public function testSerialExecution(): void
     {
         $runRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION);
-
-        $service = $this->createService();
-
+        $service = $this->createPartialService();
         $service->shouldReceive('pushJob')->with(1, $runRequest)->once();
-        $service->shouldNotReceive('callback');
-        $service->shouldNotReceive('coverEarlyJobLoop');
 
         $service->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
-    /**
-     * 仅传入 runRequest，killJobId 使用默认值 0：
-     * 应走正常 run 路径。
-     */
-    public function testHandleWithOnlyRunRequest(): void
-    {
-        $runRequest = $this->createRunRequest(42, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 999);
-
-        $service = $this->createService();
-
-        $service->shouldReceive('pushJob')->with(42, $runRequest)->once();
-
-        $service->handle($runRequest);
-        $this->addToAssertionCount(1);
-    }
-
-    /**
-     * 旧 loop 在 kill 后退出时，不能删除新一代的 Channel 和 mark。
-     */
     public function testOldLoopDoesNotRemoveNewGenerationAfterKill(): void
     {
-        $service = new JobSerialExecutionService(
-            $this->container,
-            $this->glueHandlerManager,
-            $this->jobHandlerManager,
-            $this->apiRequest,
-            $this->config
-        );
-        $this->apiRequest->shouldReceive('multipleCallback')
-            ->once()
-            ->with([], 500, 'scheduling center kill job. [job not executed, in the job queue, killed.]')
-            ->andReturnNull();
+        $service = $this->createRealService();
+        $serialQueue = $this->getSerialQueue($service);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
 
         $ref = new ReflectionClass(JobSerialExecutionService::class);
         $loop = $ref->getMethod('loop');
         $loop->setAccessible(true);
-        $channels = $ref->getProperty('channels');
-        $channels->setAccessible(true);
-        $mark = $ref->getProperty('mark');
-        $mark->setAccessible(true);
 
         $oldChannel = new Channel(10);
         $newChannel = new Channel(10);
         try {
-            $this->injectChannel($service, '1', $oldChannel);
+            $serialQueue->setChannel(1, $oldChannel);
             $loop->invoke($service, 1);
             Coroutine::sleep(0.05);
 
-            // 旧 loop 仍阻塞在旧 Channel 上，kill 只清理数组里的当前代状态
             $service->handle(killJobId: 1);
-            $this->injectChannel($service, '1', $newChannel);
+            $serialQueue->setChannel(1, $newChannel);
             $loop->invoke($service, 1);
             Coroutine::sleep(0.05);
 
-            // 直接唤醒旧 loop，避免测试等待 pop(60) 自然超时
             $oldChannel->push('stop-old-loop');
             Coroutine::sleep(0.05);
 
-            self::assertSame($newChannel, $channels->getValue($service)[1] ?? null);
-            self::assertTrue($mark->getValue($service)[1] ?? false);
+            self::assertSame($newChannel, $serialQueue->channel(1));
+            self::assertTrue($serialQueue->isStarted(1));
         } finally {
-            // 无论断言成败都唤醒存活 loop，避免遗留协程阻塞测试进程退出
             $oldChannel->close();
             $newChannel->close();
             Coroutine::sleep(0.05);
@@ -332,42 +230,78 @@ class JobSerialExecutionServiceTest extends TestCase
     public function testKillDrainsCoverEarlyQueue(): void
     {
         $service = $this->createRealService();
-        $this->injectChannel($service, '1', $this->createChannelWithRequests([
-            $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101),
-        ]));
-        $this->injectChannel($service, 'coverEarlyJob_1', $this->createChannelWithRequests([
-            $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201),
-            $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 202),
-        ]));
-        $this->apiRequest->shouldReceive('multipleCallback')
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $cover1 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201);
+        $cover2 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 202);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $this->getCoverEarlyQueue($service)->setChannel(1, $this->createChannelWithRequests([$cover1, $cover2]));
+        $this->callbackReporter->shouldReceive('failManySafely')
             ->once()
-            ->with([
-                ['logId' => 101, 'logDateTime' => 20240101120000],
-                ['logId' => 201, 'logDateTime' => 20240101120000],
-                ['logId' => 202, 'logDateTime' => 20240101120000],
-            ], 500, 'scheduling center kill job. [job not executed, in the job queue, killed.]')
-            ->andReturnNull();
+            ->with([$serialReq, $cover1, $cover2], CallbackMessage::KILLED_IN_QUEUE);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
 
         $service->handle(killJobId: 1);
 
-        $ref = new ReflectionClass($service);
-        $channels = $ref->getProperty('channels');
-        $channels->setAccessible(true);
-        self::assertSame([], $channels->getValue($service));
+        self::assertTrue($this->getSerialQueue($service)->isEmpty());
+        self::assertTrue($this->getCoverEarlyQueue($service)->isEmpty());
+    }
+
+    public function testKillTerminatesRunningJobBeforeNotifyingQueuedRequests(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $killed = false;
+        $this->jobKiller->shouldReceive('kill')
+            ->once()
+            ->with(1, 0, CallbackMessage::STOP_BY_ADMIN)
+            ->andReturnUsing(function () use (&$killed): bool {
+                $killed = true;
+                return true;
+            });
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->andReturnUsing(function (array $requests, string $message) use (&$killed, $service, $serialReq): void {
+                self::assertTrue($killed);
+                self::assertSame([$serialReq], $requests);
+                self::assertSame(CallbackMessage::KILLED_IN_QUEUE, $message);
+                self::assertTrue($this->getSerialQueue($service)->isEmpty());
+                self::assertTrue($this->getCoverEarlyQueue($service)->isEmpty());
+            });
+
+        $service->handle(killJobId: 1);
+        self::assertTrue($killed);
+    }
+
+    public function testKillFailureStillNotifiesQueuedRequests(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([$serialReq], CallbackMessage::KILLED_IN_QUEUE);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnFalse();
+
+        try {
+            $service->handle(killJobId: 1);
+            self::fail('Kill failure should be reported.');
+        } catch (XxlJobException $exception) {
+            self::assertStringContainsString('JobId:1 could not be killed', $exception->getMessage());
+        }
     }
 
     public function testKillToleratesChannelPopRace(): void
     {
         $service = $this->createRealService();
         $channel = m::mock(Channel::class);
-        // isEmpty 与 pop 之间元素被 loop 抢走时，pop 可能返回 false，不能对其调用 getLogId()
         $channel->shouldReceive('isEmpty')->andReturnFalse();
         $channel->shouldReceive('pop')->andReturnFalse();
-        $this->injectChannel($service, '1', $channel);
-        $this->apiRequest->shouldReceive('multipleCallback')
+        $this->getSerialQueue($service)->setChannel(1, $channel);
+        $this->callbackReporter->shouldReceive('failManySafely')
             ->once()
-            ->with([], 500, 'scheduling center kill job. [job not executed, in the job queue, killed.]')
-            ->andReturnNull();
+            ->with([], CallbackMessage::KILLED_IN_QUEUE);
+        $this->jobKiller->shouldReceive('kill')->once()->andReturnTrue();
 
         $service->handle(killJobId: 1);
         $this->addToAssertionCount(1);
@@ -375,16 +309,13 @@ class JobSerialExecutionServiceTest extends TestCase
 
     public function testRunIsRejectedWhenDispatcherIsShuttingDown(): void
     {
-        JobDispatcherProcess::setAcceptingJobs(false);
+        $this->dispatcherState->stopAccepting();
         $runRequest = $this->createRunRequest(1);
-        $service = $this->createService();
-        $service->shouldReceive('callback')
+        $this->callbackReporter->shouldReceive('fail')
             ->once()
-            ->with($runRequest, 500, 'XXL-JOB dispatcher is shutting down; please retry later.');
-        $service->shouldNotReceive('pushJob');
-        $service->shouldNotReceive('coverEarlyJobLoop');
+            ->with($runRequest, CallbackMessage::SHUTTING_DOWN);
 
-        $service->handle($runRequest);
+        $this->createRealService()->handle($runRequest);
         $this->addToAssertionCount(1);
     }
 
@@ -396,72 +327,145 @@ class JobSerialExecutionServiceTest extends TestCase
         $processing->setAccessible(true);
         $processingRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 301);
         $processing->setValue($service, [301 => $processingRequest]);
-        JobRunContent::setJobId(1, $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100));
-        $this->injectChannel($service, '1', $this->createChannelWithRequests([
-            $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101),
-        ]));
-        $this->injectChannel($service, 'coverEarlyJob_1', $this->createChannelWithRequests([
-            $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201),
-        ]));
-        $this->apiRequest->shouldReceive('multipleCallback')
+        $runningReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100);
+        $this->runningJobRegistry->put($runningReq);
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $coverReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $this->getCoverEarlyQueue($service)->setChannel(1, $this->createChannelWithRequests([$coverReq]));
+        $this->callbackReporter->shouldReceive('failMany')
             ->once()
-            ->with([
-                ['logId' => 301, 'logDateTime' => 20240101120000],
-                ['logId' => 100, 'logDateTime' => 20240101120000],
-                ['logId' => 101, 'logDateTime' => 20240101120000],
-                ['logId' => 201, 'logDateTime' => 20240101120000],
-            ], 500, 'dispatcher shutdown')
-            ->andReturnNull();
+            ->with([$processingRequest, $runningReq, $serialReq, $coverReq], 'dispatcher shutdown');
         self::assertTrue($service->hasPendingJobs());
 
         $service->failPendingJobs('dispatcher shutdown');
 
-        $channels = $ref->getProperty('channels');
-        $channels->setAccessible(true);
-        self::assertSame([], $channels->getValue($service));
+        self::assertTrue($this->getSerialQueue($service)->isEmpty());
+        self::assertTrue($this->getCoverEarlyQueue($service)->isEmpty());
         self::assertSame([], $processing->getValue($service));
     }
 
-    // ──────────────────────────────────────────────
-    //  边界条件
-    // ──────────────────────────────────────────────
-
-    /**
-     * killJobId = 0 且无 runRequest（仅理论上可能）：
-     * 走 kill 路径的 if 为 false，随后访问 $runRequest 会触发 TypeError。
-     * 此处验证 killJobId = 0 时确实不会进入 kill 分支。
-     */
-    public function testKillJobIdZeroDoesNotEnterKillPath(): void
+    public function testHandleThrowsWhenRunRequestAndKillJobIdBothMissing(): void
     {
-        $runRequest = $this->createRunRequest(1);
-
-        $service = $this->createService();
-
-        $service->shouldNotReceive('sendKillMsg');
-        $service->shouldNotReceive('remove');
-        $service->shouldNotReceive('kill');
-        $service->shouldReceive('pushJob')->once();
-
-        $service->handle($runRequest, 0);
-        $this->addToAssertionCount(1);
+        $this->expectException(XxlJobException::class);
+        $this->expectExceptionMessage('RunRequest or valid killJobId is required.');
+        $this->createRealService()->handle(null, 0);
     }
 
-    /**
-     * 重置 JobRunContent 静态状态，避免测试间污染。
-     */
-    private function resetJobRunContent(): void
+    public function testCoverEarlyDrainsExistingSerialQueue(): void
     {
-        $ref = new ReflectionClass(JobRunContent::class);
-        foreach (['content', 'channels'] as $prop) {
-            $p = $ref->getProperty($prop);
-            $p->setAccessible(true);
-            $p->setValue(null, []);
+        $service = $this->createRealService();
+        $r1 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $r2 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 102);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$r1, $r2]));
+        $this->callbackReporter->shouldReceive('failMany')
+            ->once()
+            ->with([$r1, $r2], CallbackMessage::COVER_EARLY);
+
+        $method = (new ReflectionClass($service))->getMethod('drainSerialQueue');
+        $method->setAccessible(true);
+        $method->invoke($service, 1, CallbackMessage::COVER_EARLY);
+
+        self::assertTrue($this->getSerialQueue($service)->channel(1)->isEmpty());
+    }
+
+    public function testDrainSerialQueueToleratesCallbackFailure(): void
+    {
+        $this->stdoutLogger->shouldReceive('error')->once()->with(m::pattern('/failed to callback drained serial queue/'));
+        $service = $this->createRealService();
+        $r1 = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$r1]));
+        $this->callbackReporter->shouldReceive('failMany')
+            ->once()
+            ->andThrow(new RuntimeException('admin timeout'));
+
+        $method = (new ReflectionClass($service))->getMethod('drainSerialQueue');
+        $method->setAccessible(true);
+        $method->invoke($service, 1, CallbackMessage::COVER_EARLY);
+
+        self::assertTrue($this->getSerialQueue($service)->channel(1)->isEmpty());
+    }
+
+    public function testCoverEarlyLoopCallbacksFailureOnUnexpectedException(): void
+    {
+        $this->stdoutLogger->shouldReceive('error')->once()->with(m::pattern('/cover early failed: kill exploded/'));
+        $this->runningJobRegistry->put($this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100));
+        $newRequest = $this->createRunRequest(1, ExecutorBlockStrategyEnum::COVER_EARLY, 201);
+        $this->jobKiller->shouldReceive('kill')->once()->andThrow(new RuntimeException('kill exploded'));
+        $this->callbackReporter->shouldReceive('failSafely')
+            ->once()
+            ->with($newRequest, m::pattern('/cover early failed: kill exploded/'));
+
+        $service = $this->createPartialService();
+        $service->shouldNotReceive('pushJob');
+
+        $channel = new Channel(10);
+        $coverQueue = $this->getCoverEarlyQueue($service);
+        $coverQueue->setChannel(1, $channel);
+        $channel->push($newRequest);
+
+        $loop = (new ReflectionClass(JobSerialExecutionService::class))->getMethod('coverEarlyJobLoop');
+        $loop->setAccessible(true);
+        try {
+            $loop->invoke($service, 1);
+            Coroutine::sleep(0.05);
+            $this->addToAssertionCount(1);
+        } finally {
+            $channel->close();
+            $coverQueue->remove(1, $channel);
+            Coroutine::sleep(0.05);
         }
     }
 
-    /**
-     * 创建用于测试的 RunRequest。
-     */
+    public function testFailPendingJobsKillsRunningTask(): void
+    {
+        $running = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 100);
+        $jobRun = $this->runningJobRegistry->put($running);
+        $jobRun->coroutineId = 999;
+
+        $this->jobKiller->shouldReceive('kill')->once()->with(1, 100, 'shutdown')->andReturnTrue();
+        $this->callbackReporter->shouldReceive('failMany')
+            ->once()
+            ->with([$running], 'shutdown');
+
+        $this->createRealService()->failPendingJobs('shutdown');
+        $this->addToAssertionCount(1);
+    }
+
+    public function testKillDoesNotBlockOnSlowQueuedCallbacksAndTracksProcessing(): void
+    {
+        $service = $this->createRealService();
+        $serialReq = $this->createRunRequest(1, ExecutorBlockStrategyEnum::SERIAL_EXECUTION, 101);
+        $this->getSerialQueue($service)->setChannel(1, $this->createChannelWithRequests([$serialReq]));
+        $callbackFinished = false;
+        $this->jobKiller->shouldReceive('kill')
+            ->once()
+            ->with(1, 0, CallbackMessage::STOP_BY_ADMIN)
+            ->andReturnTrue();
+        $this->callbackReporter->shouldReceive('failManySafely')
+            ->once()
+            ->with([$serialReq], CallbackMessage::KILLED_IN_QUEUE)
+            ->andReturnUsing(function () use (&$callbackFinished): void {
+                Coroutine::sleep(0.2);
+                $callbackFinished = true;
+            });
+
+        $startedAt = microtime(true);
+        $service->handle(killJobId: 1);
+        $elapsed = microtime(true) - $startedAt;
+
+        self::assertLessThan(0.15, $elapsed);
+        self::assertFalse($callbackFinished);
+        self::assertTrue($service->hasPendingJobs());
+
+        $deadline = microtime(true) + 2;
+        while (! $callbackFinished && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertTrue($callbackFinished);
+        self::assertFalse($service->hasPendingJobs());
+    }
+
     private function createRunRequest(
         int $jobId = 1,
         string $strategy = ExecutorBlockStrategyEnum::SERIAL_EXECUTION,
@@ -479,44 +483,36 @@ class JobSerialExecutionServiceTest extends TestCase
     }
 
     /**
-     * 创建 JobSerialExecutionService 的 partial mock，
-     * handle() 真实执行，其他 protected 方法被 mock 以避免副作用。
-     *
      * @return JobSerialExecutionService&m\MockInterface
      */
-    private function createService(): JobSerialExecutionService
+    private function createPartialService(): JobSerialExecutionService
     {
-        /** @var JobSerialExecutionService&m\MockInterface $service */
         $service = m::mock(JobSerialExecutionService::class, [
-            $this->container,
             $this->glueHandlerManager,
-            $this->jobHandlerManager,
-            $this->apiRequest,
-            $this->config,
+            $this->callbackReporter,
+            $this->jobKiller,
+            $this->runningJobRegistry,
+            $this->runInfoStore,
+            $this->dispatcherState,
+            $this->stdoutLogger,
         ])->makePartial();
-
         $service->shouldAllowMockingProtectedMethods();
-
-        // 默认 stub：所有被 mock 的方法如果不在预期内调用则直接放行（不做任何事）
-        $service->shouldReceive('sendKillMsg')->byDefault();
-        $service->shouldReceive('remove')->byDefault();
-        $service->shouldReceive('kill')->byDefault();
-        $service->shouldReceive('callback')->byDefault();
         $service->shouldReceive('coverEarlyJobLoop')->byDefault();
         $service->shouldReceive('pushJob')->byDefault();
         $service->shouldReceive('loop')->byDefault();
-
         return $service;
     }
 
     private function createRealService(): JobSerialExecutionService
     {
         return new JobSerialExecutionService(
-            $this->container,
             $this->glueHandlerManager,
-            $this->jobHandlerManager,
-            $this->apiRequest,
-            $this->config
+            $this->callbackReporter,
+            $this->jobKiller,
+            $this->runningJobRegistry,
+            $this->runInfoStore,
+            $this->dispatcherState,
+            $this->stdoutLogger,
         );
     }
 
@@ -529,18 +525,17 @@ class JobSerialExecutionServiceTest extends TestCase
         return $channel;
     }
 
-    /**
-     * 向 service 的 channels 数组中注入一个 Channel（用于预设队列状态）。
-     */
-    private function injectChannel(JobSerialExecutionService $service, string $key, Channel $channel): void
+    private function getSerialQueue(JobSerialExecutionService $service): SerialQueue
     {
-        $ref = new ReflectionClass($service);
-        $prop = $ref->getProperty('channels');
+        $prop = (new ReflectionClass(JobSerialExecutionService::class))->getProperty('serialQueue');
         $prop->setAccessible(true);
+        return $prop->getValue($service);
+    }
 
-        // 读取现有 channels 避免覆盖其他测试的注入
-        $channels = $prop->getValue($service);
-        $channels[$key] = $channel;
-        $prop->setValue($service, $channels);
+    private function getCoverEarlyQueue(JobSerialExecutionService $service): CoverEarlyQueue
+    {
+        $prop = (new ReflectionClass(JobSerialExecutionService::class))->getProperty('coverEarlyQueue');
+        $prop->setAccessible(true);
+        return $prop->getValue($service);
     }
 }

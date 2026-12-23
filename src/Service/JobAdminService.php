@@ -12,12 +12,8 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob\Service;
 
-use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\RequestOptions;
-use Hyperf\Codec\Json;
 use Hyperf\XxlJob\Api\ApiRequest;
 use Hyperf\XxlJob\Exception\XxlJobException;
-use Throwable;
 
 /**
  * 调度中心「任务管理」OpenAPI 客户端（xxl-job >= 3.5.0）。
@@ -113,44 +109,7 @@ class JobAdminService
      */
     protected function call(string $uri, array $body): array
     {
-        try {
-            $response = $this->apiRequest->request('POST', $uri, [RequestOptions::JSON => $body]);
-        } catch (GuzzleException $exception) {
-            throw new XxlJobException(sprintf('XXL-JOB admin API %s request failed: %s', $uri, $exception->getMessage()), 0, $exception);
-        }
-
-        $content = (string) $response->getBody();
-        if ($content === '') {
-            throw new XxlJobException(sprintf('XXL-JOB admin API %s returned an empty response.', $uri));
-        }
-
-        try {
-            $result = Json::decode($content);
-        } catch (Throwable $exception) {
-            // 反向代理/登录跳转可能返回 HTML，截取片段便于定位
-            throw new XxlJobException(sprintf(
-                'XXL-JOB admin API %s returned invalid JSON: %s; body: %s',
-                $uri,
-                $exception->getMessage(),
-                mb_substr($content, 0, 200)
-            ), 0, $exception);
-        }
-
-        if (! is_array($result)) {
-            throw new XxlJobException(sprintf('XXL-JOB admin API %s returned an unexpected payload.', $uri));
-        }
-
-        // admin 的业务失败也是 HTTP 200，必须判断响应体 code
-        $code = (int) ($result['code'] ?? 0);
-        if ($code !== 200) {
-            $message = (string) ($result['msg'] ?? '');
-            if ($code === 502) {
-                $message = 'rate limited (100 requests / 30 seconds): ' . $message;
-            }
-            throw new XxlJobException(sprintf('XXL-JOB admin API %s failed with code %d: %s', $uri, $code, $message));
-        }
-
-        return $result;
+        return $this->apiRequest->call($uri, $body);
     }
 
     /**

@@ -15,6 +15,9 @@ namespace Hyperf\XxlJob\Dispatcher;
 use Hyperf\HttpServer\Router\RouteCollector;
 use Hyperf\XxlJob\Middleware\AuthMiddleware;
 
+/**
+ * @internal
+ */
 class XxlJobRoute
 {
     public function add(RouteCollector $route, $prefixUrl): void

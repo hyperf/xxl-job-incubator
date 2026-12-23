@@ -21,6 +21,9 @@ use Hyperf\XxlJob\Service\JobService;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
+/**
+ * @internal
+ */
 class BaseController
 {
     public function __construct(

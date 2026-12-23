@@ -198,6 +198,40 @@ class JobControllerTest extends TestCase
         $this->assertInstanceOf(HttpResponseContract::class, $response);
     }
 
+    public function testKillRejectsMissingOrNonPositiveJobId(): void
+    {
+        foreach ([[], ['jobId' => 0], ['jobId' => -5], ['jobId' => 'invalid']] as $payload) {
+            $request = m::mock(ServerRequestInterface::class);
+            $request->shouldReceive('getParsedBody')->once()->andReturn($payload);
+            $this->container->shouldReceive('get')->with(ServerRequestInterface::class)->once()->andReturn($request);
+
+            $response = m::mock(HttpResponseContract::class);
+            $response->shouldReceive('withAddedHeader')->andReturnSelf();
+            $response->shouldReceive('withBody')
+                ->once()
+                ->with(m::on(static function ($body): bool {
+                    $data = json_decode((string) $body, true);
+                    return $data['code'] === 500 && str_contains($data['msg'], 'positive integer');
+                }))
+                ->andReturnSelf();
+            $this->container->shouldReceive('get')->with(HttpResponseContract::class)->once()->andReturn($response);
+            $this->jobService->shouldNotReceive('send');
+
+            self::assertSame($response, $this->controller->kill());
+        }
+    }
+
+    public function testIdleBeatParsesNumericStringJobId(): void
+    {
+        $this->mockInput(['jobId' => '42']);
+        $this->mockResponse();
+
+        $this->jobService->shouldReceive('isRun')->with(42)->once()->andReturn(false);
+
+        $response = $this->controller->idleBeat();
+        $this->assertInstanceOf(HttpResponseContract::class, $response);
+    }
+
     // ─── log() ────────────────────────────────────────────────
 
     public function testLogReturnsSuccessWhenFileExists(): void

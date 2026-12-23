@@ -16,6 +16,7 @@ use Hyperf\Contract\ConfigInterface;
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\ConfigFactory;
+use Hyperf\XxlJob\Exception\XxlJobException;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -44,6 +45,7 @@ class ConfigFactoryTest extends TestCase
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.port')->andReturn(null);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.prefix_url')->andReturn(null);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.execution_mode')->andReturn(null);
+        $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle_config')->andReturn(false);
         $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle.config')->andReturn(false);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.log_retention_days')->andReturn(null);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.max_process_lifetime')->andReturn(null);
@@ -87,6 +89,7 @@ class ConfigFactoryTest extends TestCase
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.port')->andReturn(8080);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.prefix_url')->andReturn('my-executor');
         $hyperfConfig->shouldReceive('get')->with('xxl_job.execution_mode')->andReturn('process');
+        $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle_config')->andReturn(false);
         $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle.config')->andReturn(false);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.log_retention_days')->andReturn(7);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.max_process_lifetime')->andReturn(86400);
@@ -128,6 +131,7 @@ class ConfigFactoryTest extends TestCase
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.port')->andReturn(null);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.executor_server.prefix_url')->andReturn(null);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.execution_mode')->andReturn(null);
+        $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle_config')->andReturn(false);
         $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle.config')->andReturn(true);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.guzzle.config')->andReturn(['timeout' => 99, 'headers' => ['X-Custom' => 'Val']]);
         $hyperfConfig->shouldReceive('get')->with('xxl_job.log_retention_days')->andReturn(null);
@@ -208,6 +212,93 @@ class ConfigFactoryTest extends TestCase
         $this->assertFalse($config->isEnable());
         $this->assertSame('http://127.0.0.1:8080', $config->getBaseUri());
         $this->assertSame('/xxl-job-admin', $config->getServerUrlPath());
+    }
+
+    public function testInvokeWithPublishedGuzzleConfigKey(): void
+    {
+        $hyperfConfig = m::mock(ConfigInterface::class);
+        $hyperfConfig->shouldReceive('get')->andReturnUsing(static fn (string $key, $default = null) => match ($key) {
+            'xxl_job.access_token' => 'tok123',
+            'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+            'xxl_job.guzzle_config' => ['timeout' => 45, 'headers' => ['X-Pub' => 'Yes']],
+            default => $default,
+        });
+        $hyperfConfig->shouldReceive('has')->with('xxl_job.guzzle_config')->andReturn(true);
+
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->with(ConfigInterface::class)->andReturn($hyperfConfig);
+
+        $config = (new ConfigFactory())($container);
+
+        $this->assertSame(45, $config->getGuzzleConfig()['timeout']);
+        $this->assertSame('Yes', $config->getGuzzleConfig()['headers']['X-Pub']);
+    }
+
+    public function testInvokeNormalizesLogFileDirTrailingSlash(): void
+    {
+        $dir = sys_get_temp_dir() . '/xxl_job_cfg_' . uniqid('', true);
+        try {
+            $container = $this->createContainer([
+                'xxl_job.enable' => true,
+                'xxl_job.access_token' => 'tok123',
+                'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+                'xxl_job.file_logger.dir' => $dir,
+            ]);
+
+            $config = (new ConfigFactory())($container);
+
+            $this->assertSame($dir . DIRECTORY_SEPARATOR, $config->getLogFileDir());
+            $this->assertDirectoryExists($dir);
+        } finally {
+            if (is_dir($dir)) {
+                rmdir($dir);
+            }
+        }
+    }
+
+    public function testInvokeThrowsWhenEnabledLogDirCreationFails(): void
+    {
+        $blockingFile = tempnam(sys_get_temp_dir(), 'xxl_job_block_');
+        self::assertNotFalse($blockingFile);
+        try {
+            $container = $this->createContainer([
+                'xxl_job.enable' => true,
+                'xxl_job.access_token' => 'tok123',
+                'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+                'xxl_job.file_logger.dir' => $blockingFile . '/nested_logs',
+            ]);
+
+            $this->expectException(XxlJobException::class);
+            $this->expectExceptionMessage('Failed to create XXL-JOB log directory');
+            (new ConfigFactory())($container);
+        } finally {
+            if (is_file($blockingFile)) {
+                unlink($blockingFile);
+            }
+        }
+    }
+
+    public function testInvokeSkipsLogDirCreationWhenDisabled(): void
+    {
+        $blockingFile = tempnam(sys_get_temp_dir(), 'xxl_job_block_');
+        self::assertNotFalse($blockingFile);
+        try {
+            $container = $this->createContainer([
+                'xxl_job.enable' => false,
+                'xxl_job.access_token' => 'tok123',
+                'xxl_job.admin_address' => 'http://127.0.0.1:8080',
+                'xxl_job.file_logger.dir' => $blockingFile . '/nested_logs',
+            ]);
+
+            $config = (new ConfigFactory())($container);
+
+            self::assertFalse($config->isEnable());
+            self::assertSame($blockingFile . '/nested_logs' . DIRECTORY_SEPARATOR, $config->getLogFileDir());
+        } finally {
+            if (is_file($blockingFile)) {
+                unlink($blockingFile);
+            }
+        }
     }
 
     /**

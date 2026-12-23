@@ -23,6 +23,9 @@ use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
+/**
+ * @internal
+ */
 class AuthMiddleware implements MiddlewareInterface
 {
     protected Config $xxlConfig;
@@ -64,7 +67,8 @@ class AuthMiddleware implements MiddlewareInterface
             return $this->deny(401, 'Invalid App Name');
         }
 
-        JobContext::setJobLogId($request->getParsedBody()['logId'] ?? null);
+        $body = $request->getParsedBody();
+        JobContext::setJobLogId(is_array($body) && is_numeric($body['logId'] ?? null) ? (int) $body['logId'] : null);
 
         return $handler->handle($request);
     }
