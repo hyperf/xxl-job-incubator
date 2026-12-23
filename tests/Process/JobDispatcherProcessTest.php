@@ -104,4 +104,21 @@ class JobDispatcherProcessTest extends TestCase
 
         self::assertFalse($dispatcherState->isAcceptingJobs());
     }
+
+    public function testConstructionAndIsEnableDoNotResolveExecutionService(): void
+    {
+        $config = new Config();
+        $config->setEnable(false);
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('has')->andReturnFalse();
+        $container->shouldReceive('get')->once()->with(Config::class)->andReturn($config);
+        $container->shouldNotReceive('get')->with(JobSerialExecutionService::class);
+        $container->shouldNotReceive('get')->with(JobPipeFileStore::class);
+        $container->shouldNotReceive('get')->with(DispatcherState::class);
+        $container->shouldNotReceive('get')->with(StdoutLoggerInterface::class);
+
+        $process = new JobDispatcherProcess($container);
+
+        self::assertFalse($process->isEnable(null));
+    }
 }

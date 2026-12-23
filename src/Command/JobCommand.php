@@ -14,7 +14,7 @@ namespace Hyperf\XxlJob\Command;
 
 use Hyperf\Command\Annotation\Command;
 use Hyperf\Command\Command as HyperfCommand;
-use Hyperf\Di\Container;
+use Hyperf\Contract\ContainerInterface;
 use Hyperf\XxlJob\Exception\XxlJobException;
 use Hyperf\XxlJob\Executor\JobExecutorProcess;
 use Hyperf\XxlJob\Glue\Handlers\BeanCommandHandler;
@@ -29,7 +29,7 @@ class JobCommand extends HyperfCommand
 {
     public const COMMAND_NAME = 'execute:xxl-job';
 
-    public function __construct(protected Container $container)
+    public function __construct(protected ContainerInterface $container)
     {
         parent::__construct(self::COMMAND_NAME);
     }

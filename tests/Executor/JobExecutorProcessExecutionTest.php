@@ -29,7 +29,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 use Swoole\Coroutine;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Process;
@@ -250,7 +250,7 @@ class JobExecutorProcessExecutionTest extends TestCase
             $this->callbackReporter,
             $this->jobExecutorLogger,
             $this->config,
-            m::mock(EventDispatcherInterface::class),
+            m::mock(JobEventDispatcher::class),
             $this->registry,
             $this->store,
             new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),

@@ -25,10 +25,10 @@ use Hyperf\Support\Network;
 use Hyperf\XxlJob\Annotation\XxlJob;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Dispatcher\XxlJobRoute;
-use Hyperf\XxlJob\Executor\ExecutorResolver;
 use Hyperf\XxlJob\Handler\JobHandlerDefinition;
 use Hyperf\XxlJob\Handler\JobHandlerInterface;
 use Hyperf\XxlJob\Handler\JobHandlerManager;
+use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Runtime\ExecutorState;
 use Psr\Container\ContainerInterface;
 
@@ -44,7 +44,7 @@ class BootAppRouteListener implements ListenerInterface
         protected DispatcherFactory $dispatcherFactory,
         protected XxlJobRoute $xxlJobRoute,
         protected Config $xxlConfig,
-        protected ExecutorResolver $executorResolver,
+        protected RuntimeEnvironment $runtimeEnvironment,
         protected ExecutorState $executorState,
         protected ContainerInterface $container,
     ) {
@@ -135,7 +135,7 @@ class BootAppRouteListener implements ListenerInterface
                         $method['method'],
                         $annotation->init,
                         $annotation->destroy,
-                        $this->executorResolver->resolveExecutionMode($annotation)
+                        $this->resolveExecutionMode($annotation)
                     )
                 );
             }
@@ -154,10 +154,22 @@ class BootAppRouteListener implements ListenerInterface
                         'execute',
                         'init',
                         'destroy',
-                        $this->executorResolver->resolveExecutionMode($annotation)
+                        $this->resolveExecutionMode($annotation)
                     )
                 );
             }
         }
+    }
+
+    protected function resolveExecutionMode(XxlJob $annotation): string
+    {
+        $executionMode = $annotation->executionMode ?: $this->xxlConfig->getExecutionMode();
+        if ($executionMode === XxlJob::PROCESS) {
+            return XxlJob::PROCESS;
+        }
+        if ($executionMode === XxlJob::COROUTINE) {
+            return XxlJob::COROUTINE;
+        }
+        return $this->runtimeEnvironment->defaultExecutionMode();
     }
 }

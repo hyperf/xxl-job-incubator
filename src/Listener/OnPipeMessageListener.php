@@ -20,6 +20,7 @@ use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Delivery\JobPipeFileStore;
 use Hyperf\XxlJob\Delivery\JobPipeMessage;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
+use Psr\Container\ContainerInterface;
 use Throwable;
 
 /**
@@ -27,8 +28,10 @@ use Throwable;
  */
 class OnPipeMessageListener implements ListenerInterface
 {
+    protected ?JobSerialExecutionService $jobSerialExecutionService = null;
+
     public function __construct(
-        protected JobSerialExecutionService $jobSerialExecutionService,
+        protected ContainerInterface $container,
         protected StdoutLoggerInterface $logger,
         protected JobPipeFileStore $pipeFileStore,
         protected CallbackReporter $callbackReporter,
@@ -56,7 +59,7 @@ class OnPipeMessageListener implements ListenerInterface
                 try {
                     // 大消息在发送端落盘，这里恢复原始请求并立即清理临时文件
                     $event->data->resolve();
-                    $this->jobSerialExecutionService->handle($event->data->runRequest, $event->data->killJobId);
+                    $this->jobSerialExecutionService()->handle($event->data->runRequest, $event->data->killJobId);
                     if ($event->data->replyId !== null) {
                         $this->pipeFileStore->publishReply($event->data->replyId, 200);
                     }
@@ -72,5 +75,11 @@ class OnPipeMessageListener implements ListenerInterface
                 }
             });
         }
+    }
+
+    // Listener 在 EventDispatcher 初始化阶段会被所有进程急切实例化，按需解析避免提前拉起执行器树
+    protected function jobSerialExecutionService(): JobSerialExecutionService
+    {
+        return $this->jobSerialExecutionService ??= $this->container->get(JobSerialExecutionService::class);
     }
 }

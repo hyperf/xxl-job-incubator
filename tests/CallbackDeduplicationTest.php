@@ -34,7 +34,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 use ReflectionClass;
 use RuntimeException;
 use Swoole\Coroutine;
@@ -273,9 +273,9 @@ class CallbackDeduplicationTest extends TestCase
         return $container;
     }
 
-    private function createEventDispatcher(): EventDispatcherInterface
+    private function createEventDispatcher(): JobEventDispatcher
     {
-        $events = m::mock(EventDispatcherInterface::class);
+        $events = m::mock(JobEventDispatcher::class);
         $events->shouldReceive('dispatch')->andReturnUsing(static fn (object $event): object => $event);
         return $events;
     }

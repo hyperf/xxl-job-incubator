@@ -28,7 +28,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Process;
 
@@ -135,7 +135,7 @@ class ScriptExecutorTest extends TestCase
 
     private function createExecutor(CallbackReporter $reporter, ?JobRunInfoStore $store = null): ScriptExecutor
     {
-        $events = m::mock(EventDispatcherInterface::class);
+        $events = m::mock(JobEventDispatcher::class);
         $events->shouldReceive('dispatch')->andReturnUsing(static fn (object $event): object => $event);
         return new ScriptExecutor(
             m::mock(ContainerInterface::class),

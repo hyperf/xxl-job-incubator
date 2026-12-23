@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace HyperfTest\XxlJob\Integration;
 
 use Hyperf\Contract\StdoutLoggerInterface;
+use Hyperf\Coroutine\Coroutine;
 use Hyperf\Di\Container;
 use Hyperf\Di\Definition\DefinitionSource;
 use Hyperf\XxlJob\Api\ApiRequest;
@@ -21,6 +22,8 @@ use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Enum\ExecutorBlockStrategyEnum;
 use Hyperf\XxlJob\Executor\ExecutorResolver;
+use Hyperf\XxlJob\Executor\JobExecutorCoroutine;
+use Hyperf\XxlJob\Executor\JobExecutorProcess;
 use Hyperf\XxlJob\Executor\ScriptExecutor;
 use Hyperf\XxlJob\Glue\GlueEnum;
 use Hyperf\XxlJob\Glue\GlueHandlerManager;
@@ -40,7 +43,8 @@ use HyperfTest\XxlJob\Integration\FakeAdmin\FakeAdminServer;
 use Mockery as m;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
+use ReflectionClass;
 
 /**
  * @internal
@@ -94,6 +98,7 @@ class FakeAdminSmokeTest extends TestCase
 
     protected function tearDown(): void
     {
+        $this->closeServiceChannels();
         if (isset($this->fakeAdmin)) {
             $this->fakeAdmin->stop();
         }
@@ -165,7 +170,7 @@ class FakeAdminSmokeTest extends TestCase
     {
         $stdoutLogger = m::mock(StdoutLoggerInterface::class)->shouldIgnoreMissing();
         $jobLogger = m::mock(JobExecutorLoggerInterface::class)->shouldIgnoreMissing();
-        $eventDispatcher = m::mock(EventDispatcherInterface::class);
+        $eventDispatcher = m::mock(JobEventDispatcher::class);
         $eventDispatcher->shouldReceive('dispatch')->andReturnUsing(static fn (object $event): object => $event);
 
         $callbackReporter = new CallbackReporter(new ApiRequest($this->config), $stdoutLogger);
@@ -186,7 +191,13 @@ class FakeAdminSmokeTest extends TestCase
         $container->set(ScriptExecutor::class, $scriptExecutor);
 
         $glueHandlerManager = new GlueHandlerManager($container, $this->registry);
-        $executorResolver = new ExecutorResolver($this->config, new RuntimeEnvironment($container), $this->registry, $this->store, $container);
+        $executorResolver = new ExecutorResolver(
+            $this->registry,
+            $this->store,
+            m::mock(JobExecutorCoroutine::class),
+            m::mock(JobExecutorProcess::class),
+            $scriptExecutor,
+        );
         $jobKiller = new JobKiller($executorResolver, $this->registry, $this->store);
 
         return new JobSerialExecutionService(
@@ -210,6 +221,30 @@ class FakeAdminSmokeTest extends TestCase
             'glueSource' => $glueSource,
             'executorBlockStrategy' => ExecutorBlockStrategyEnum::SERIAL_EXECUTION,
         ]);
+    }
+
+    private function closeServiceChannels(): void
+    {
+        if (! isset($this->service)) {
+            return;
+        }
+        $serviceRef = new ReflectionClass($this->service);
+        foreach (['serialQueue', 'coverEarlyQueue'] as $propertyName) {
+            $property = $serviceRef->getProperty($propertyName);
+            $property->setAccessible(true);
+            $queue = $property->getValue($this->service);
+            if (! is_object($queue)) {
+                continue;
+            }
+            $channelsProperty = (new ReflectionClass($queue))->getProperty('channels');
+            $channelsProperty->setAccessible(true);
+            foreach ($channelsProperty->getValue($queue) as $channel) {
+                if (is_object($channel) && method_exists($channel, 'close')) {
+                    $channel->close();
+                }
+            }
+        }
+        Coroutine::sleep(0.05);
     }
 
     private function removeDirectory(string $path): void

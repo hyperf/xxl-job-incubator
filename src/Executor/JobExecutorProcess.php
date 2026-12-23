@@ -26,7 +26,6 @@ use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
@@ -43,7 +42,7 @@ class JobExecutorProcess extends AbstractJobExecutor
         CallbackReporter $callbackReporter,
         JobExecutorLoggerInterface $jobExecutorLogger,
         Config $config,
-        EventDispatcherInterface $eventDispatcher,
+        JobEventDispatcher $eventDispatcher,
         RunningJobRegistry $runningJobRegistry,
         JobRunInfoStore $runInfoStore,
         protected ProcessTreeKiller $processTreeKiller,

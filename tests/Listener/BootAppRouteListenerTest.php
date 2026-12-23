@@ -23,8 +23,8 @@ use Hyperf\Support\Reflection\ClassInvoker;
 use Hyperf\XxlJob\Annotation\XxlJob;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Dispatcher\XxlJobRoute;
-use Hyperf\XxlJob\Executor\ExecutorResolver;
 use Hyperf\XxlJob\Handler\JobHandlerManager;
+use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Listener\BootAppRouteListener;
 use Hyperf\XxlJob\Runtime\ExecutorState;
 use HyperfTest\XxlJob\BarJobClass;
@@ -44,11 +44,42 @@ class BootAppRouteListenerTest extends TestCase
         AnnotationCollector::clear();
     }
 
+    public function testResolveExecutionModePrecedence(): void
+    {
+        $config = new Config();
+        $env = new class(null) extends RuntimeEnvironment {
+            public function defaultExecutionMode(): string
+            {
+                return XxlJob::PROCESS;
+            }
+        };
+        $listener = new BootAppRouteListener(
+            new JobHandlerManager(),
+            m::mock(ConfigInterface::class),
+            m::mock(StdoutLoggerInterface::class),
+            m::mock(DispatcherFactory::class),
+            m::mock(XxlJobRoute::class),
+            $config,
+            $env,
+            new ExecutorState(),
+            m::mock(ContainerInterface::class),
+        );
+        $invoker = new ClassInvoker($listener);
+
+        $config->setExecutionMode(XxlJob::COROUTINE);
+        self::assertSame(XxlJob::PROCESS, $invoker->resolveExecutionMode(new XxlJob('demo', executionMode: XxlJob::PROCESS)));
+        self::assertSame(XxlJob::COROUTINE, $invoker->resolveExecutionMode(new XxlJob('demo')));
+
+        $config->setExecutionMode('');
+        self::assertSame(XxlJob::PROCESS, $invoker->resolveExecutionMode(new XxlJob('demo')));
+
+        $config->setExecutionMode('invalid');
+        self::assertSame(XxlJob::PROCESS, $invoker->resolveExecutionMode(new XxlJob('demo')));
+    }
+
     public function testInitAnnotationRouteWithMethodBean(): void
     {
         $jobHandlerManager = new JobHandlerManager();
-        $resolver = m::mock(ExecutorResolver::class);
-        $resolver->shouldReceive('resolveExecutionMode')->times(3)->andReturn(XxlJob::PROCESS);
         $container = m::mock(ContainerInterface::class);
         $container->shouldNotReceive('get')->with(BarJobClass::class);
 
@@ -59,7 +90,7 @@ class BootAppRouteListenerTest extends TestCase
             m::mock(DispatcherFactory::class),
             m::mock(XxlJobRoute::class),
             new Config(),
-            $resolver,
+            new RuntimeEnvironment(null),
             new ExecutorState(),
             $container,
         );
@@ -103,7 +134,7 @@ class BootAppRouteListenerTest extends TestCase
             m::mock(DispatcherFactory::class),
             m::mock(XxlJobRoute::class),
             $config,
-            m::mock(ExecutorResolver::class),
+            new RuntimeEnvironment(null),
             new ExecutorState(),
             $container,
         );
@@ -149,7 +180,7 @@ class BootAppRouteListenerTest extends TestCase
             $dispatcherFactory,
             $route,
             $config,
-            m::mock(ExecutorResolver::class),
+            new RuntimeEnvironment(null),
             $state,
             $container,
         );
@@ -194,7 +225,7 @@ class BootAppRouteListenerTest extends TestCase
             $dispatcherFactory,
             $route,
             $config,
-            m::mock(ExecutorResolver::class),
+            new RuntimeEnvironment(null),
             $state,
             $container,
         );
@@ -222,7 +253,7 @@ class BootAppRouteListenerTest extends TestCase
             m::mock(DispatcherFactory::class),
             m::mock(XxlJobRoute::class),
             $config,
-            m::mock(ExecutorResolver::class),
+            new RuntimeEnvironment(null),
             $state,
             m::mock(ContainerInterface::class),
         );

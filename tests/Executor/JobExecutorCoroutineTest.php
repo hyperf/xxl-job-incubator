@@ -28,7 +28,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 use RuntimeException;
 use Swoole\Coroutine;
 use Throwable;
@@ -191,7 +191,7 @@ class JobExecutorCoroutineTest extends TestCase
         $this->callbackReporter->shouldReceive('failSafely')
             ->once()
             ->with(m::type(RunRequest::class), m::pattern('/kill failed/'));
-        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment(null)) extends JobExecutorCoroutine {
+        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(JobEventDispatcher::class), $this->registry, $this->store, new RuntimeEnvironment(null)) extends JobExecutorCoroutine {
             public function watch(RunRequest $request): void
             {
                 $this->watchTimeout($request);
@@ -214,14 +214,14 @@ class JobExecutorCoroutineTest extends TestCase
         $request = RunRequest::create(array_merge($this->createRunRequest()->jsonSerialize(), ['executorTimeout' => 1]));
         $this->registry->put($request);
         $killedMsg = null;
-        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(EventDispatcherInterface::class), $this->registry, $this->store, new RuntimeEnvironment(null), $killedMsg) extends JobExecutorCoroutine {
+        $executor = new class(m::mock(ContainerInterface::class), $this->stdoutLogger, $this->callbackReporter, $this->jobExecutorLogger, $this->config, m::mock(JobEventDispatcher::class), $this->registry, $this->store, new RuntimeEnvironment(null), $killedMsg) extends JobExecutorCoroutine {
             public function __construct(
                 ContainerInterface $c,
                 StdoutLoggerInterface $l,
                 CallbackReporter $r,
                 JobExecutorLoggerInterface $jl,
                 Config $cfg,
-                EventDispatcherInterface $ed,
+                JobEventDispatcher $ed,
                 RunningJobRegistry $reg,
                 JobRunInfoStore $store,
                 RuntimeEnvironment $env,
@@ -254,7 +254,7 @@ class JobExecutorCoroutineTest extends TestCase
             $this->callbackReporter,
             $this->jobExecutorLogger,
             $this->config,
-            m::mock(EventDispatcherInterface::class),
+            m::mock(JobEventDispatcher::class),
             $this->registry,
             $this->store,
             $runtime ?? new RuntimeEnvironment(null),

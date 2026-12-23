@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 namespace Hyperf\XxlJob;
 
+use Hyperf\XxlJob\Api\ApiRequest;
+use Hyperf\XxlJob\Api\ApiRequestFactory;
 use Hyperf\XxlJob\Listener\BootAppRouteListener;
 use Hyperf\XxlJob\Listener\MainWorkerStartListener;
 use Hyperf\XxlJob\Listener\OnPipeMessageListener;
@@ -29,6 +31,7 @@ class ConfigProvider
         return [
             'dependencies' => [
                 Config::class => ConfigFactory::class,
+                ApiRequest::class => ApiRequestFactory::class,
                 // hyperf/di does not support Recursive References yet, so use JobExecutorFileLoggerFactory instead of JobExecutorFileLogger.
                 JobExecutorLoggerInterface::class => JobExecutorFileLoggerFactory::class,
                 JobExecutorFileLogger::class => JobExecutorFileLoggerFactory::class,

@@ -31,7 +31,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
+use Hyperf\XxlJob\Executor\JobEventDispatcher;
 
 /**
  * @internal
@@ -80,7 +80,7 @@ class ScriptHandlerTimeoutTest extends TestCase
         $jobLogger->shouldReceive('info')->byDefault();
         $jobLogger->shouldReceive('warning')->once()->with(CallbackMessage::KILLED_RUNNING);
         $jobLogger->shouldNotReceive('error');
-        $eventDispatcher = m::mock(EventDispatcherInterface::class);
+        $eventDispatcher = m::mock(JobEventDispatcher::class);
         $eventDispatcher->shouldReceive('dispatch')->once()->with(m::type(BeforeJobRun::class));
         $eventDispatcher->shouldReceive('dispatch')->once()->with(m::type(AfterJobRun::class));
         $container = m::mock(ContainerInterface::class);

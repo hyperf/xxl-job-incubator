@@ -24,7 +24,6 @@ use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Runtime\JobRunInfoStore;
 use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Psr\Container\ContainerInterface;
-use Psr\EventDispatcher\EventDispatcherInterface;
 use RuntimeException;
 use Throwable;
 
@@ -39,7 +38,7 @@ class JobExecutorCoroutine extends AbstractJobExecutor
         CallbackReporter $callbackReporter,
         JobExecutorLoggerInterface $jobExecutorLogger,
         Config $config,
-        EventDispatcherInterface $eventDispatcher,
+        JobEventDispatcher $eventDispatcher,
         RunningJobRegistry $runningJobRegistry,
         JobRunInfoStore $runInfoStore,
         protected RuntimeEnvironment $runtimeEnvironment,

@@ -24,6 +24,7 @@ use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Hyperf\XxlJob\Service\JobSerialExecutionService;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\ContainerInterface;
 use Swoole\Coroutine;
 
 /**
@@ -44,9 +45,11 @@ class OnPipeMessageListenerTest extends TestCase
         try {
             $serialService = m::mock(JobSerialExecutionService::class);
             $serialService->shouldReceive('handle')->once()->with(null, 1)->andThrow(new XxlJobException('kill failed'));
+            $container = m::mock(ContainerInterface::class);
+            $container->shouldReceive('get')->once()->with(JobSerialExecutionService::class)->andReturn($serialService);
             $logger = m::mock(StdoutLoggerInterface::class);
             $logger->shouldReceive('error')->once()->with('kill failed');
-            $listener = new OnPipeMessageListener($serialService, $logger, $store, m::mock(CallbackReporter::class));
+            $listener = new OnPipeMessageListener($container, $logger, $store, m::mock(CallbackReporter::class));
 
             $listener->process(new PipeMessage(new JobPipeMessage(killJobId: 1, replyId: $replyId)));
             Coroutine::sleep(0.05);
@@ -64,15 +67,15 @@ class OnPipeMessageListenerTest extends TestCase
         $store = $this->createStore('invalid-payload-test');
         try {
             $payloadFile = $store->putPayload('not a serialized message');
-            $serialService = m::mock(JobSerialExecutionService::class);
-            $serialService->shouldNotReceive('handle');
+            $container = m::mock(ContainerInterface::class);
+            $container->shouldNotReceive('get');
             $logger = m::mock(StdoutLoggerInterface::class);
             $logger->shouldReceive('error')->once();
             $reporter = m::mock(CallbackReporter::class);
             $reporter->shouldReceive('failByLogIdSafely')
                 ->once()
                 ->with(100, 123456, m::type('string'));
-            $listener = new OnPipeMessageListener($serialService, $logger, $store, $reporter);
+            $listener = new OnPipeMessageListener($container, $logger, $store, $reporter);
 
             $listener->process(new PipeMessage(new JobPipeMessage(
                 payloadFile: $payloadFile,
@@ -92,16 +95,35 @@ class OnPipeMessageListenerTest extends TestCase
         $store = $this->createStore('safe-error-test');
         $serialService = m::mock(JobSerialExecutionService::class);
         $serialService->shouldReceive('handle')->once()->with(null, 0)->andThrow(new XxlJobException('RunRequest or valid killJobId is required.'));
+        $container = m::mock(ContainerInterface::class);
+        $container->shouldReceive('get')->once()->with(JobSerialExecutionService::class)->andReturn($serialService);
         $logger = m::mock(StdoutLoggerInterface::class);
         $logger->shouldReceive('error')->once()->with('RunRequest or valid killJobId is required.');
         $reporter = m::mock(CallbackReporter::class);
         $reporter->shouldNotReceive('failByLogIdSafely');
-        $listener = new OnPipeMessageListener($serialService, $logger, $store, $reporter);
+        $listener = new OnPipeMessageListener($container, $logger, $store, $reporter);
 
         $listener->process(new PipeMessage(new JobPipeMessage(runRequest: null, killJobId: 0)));
         Coroutine::sleep(0.05);
 
         $this->addToAssertionCount(1);
+    }
+
+    public function testNonJobPipeMessageDoesNotResolveExecutionService(): void
+    {
+        $store = $this->createStore('ignore-non-job-message');
+        try {
+            $container = m::mock(ContainerInterface::class);
+            $container->shouldNotReceive('get');
+            $logger = m::mock(StdoutLoggerInterface::class);
+            $reporter = m::mock(CallbackReporter::class);
+            $listener = new OnPipeMessageListener($container, $logger, $store, $reporter);
+
+            $listener->process(new PipeMessage('other-message'));
+            $this->addToAssertionCount(1);
+        } finally {
+            $this->cleanupStore($store);
+        }
     }
 
     private function createStore(string $appName): JobPipeFileStore

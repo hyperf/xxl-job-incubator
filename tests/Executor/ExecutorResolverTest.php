@@ -19,7 +19,6 @@ use Hyperf\XxlJob\Executor\ExecutorResolver;
 use Hyperf\XxlJob\Executor\JobExecutorCoroutine;
 use Hyperf\XxlJob\Executor\JobExecutorProcess;
 use Hyperf\XxlJob\Executor\ScriptExecutor;
-use Hyperf\XxlJob\Infrastructure\Engine\RuntimeEnvironment;
 use Hyperf\XxlJob\Infrastructure\Os\ProcessInspector;
 use Hyperf\XxlJob\Requests\RunRequest;
 use Hyperf\XxlJob\Runtime\JobRunInfoStore;
@@ -27,7 +26,6 @@ use Hyperf\XxlJob\Runtime\RunningJobRegistry;
 use Hyperf\XxlJob\Runtime\RuntimePaths;
 use Mockery as m;
 use PHPUnit\Framework\TestCase;
-use Psr\Container\ContainerInterface;
 
 /**
  * @internal
@@ -71,22 +69,13 @@ class ExecutorResolverTest extends TestCase
         rmdir($this->directory);
     }
 
-    public function testResolveExecutionModePrecedence(): void
+    public function testResolveForModeReturnsInjectedExecutor(): void
     {
-        $this->config->setExecutionMode(XxlJob::COROUTINE);
-        $env = new class(null) extends RuntimeEnvironment {
-            public function defaultExecutionMode(): string
-            {
-                return XxlJob::PROCESS;
-            }
-        };
-        $resolver = $this->createResolver($env);
+        $resolver = $this->createResolver();
 
-        self::assertSame(XxlJob::PROCESS, $resolver->resolveExecutionMode(new XxlJob('demo', executionMode: XxlJob::PROCESS)));
-        self::assertSame(XxlJob::COROUTINE, $resolver->resolveExecutionMode(new XxlJob('demo')));
-
-        $this->config->setExecutionMode('');
-        self::assertSame(XxlJob::PROCESS, $resolver->resolveExecutionMode(new XxlJob('demo')));
+        self::assertSame($this->processExecutor, $resolver->resolveForMode(XxlJob::PROCESS));
+        self::assertSame($this->coroutineExecutor, $resolver->resolveForMode(XxlJob::COROUTINE));
+        self::assertSame($this->coroutineExecutor, $resolver->resolveForMode('unknown'));
     }
 
     public function testResolveForJobUsesSharedExecutorType(): void
@@ -113,19 +102,14 @@ class ExecutorResolverTest extends TestCase
         self::assertSame($this->scriptExecutor, $resolver->resolveForJob(2));
     }
 
-    private function createResolver(?RuntimeEnvironment $env = null): ExecutorResolver
+    private function createResolver(): ExecutorResolver
     {
-        $container = m::mock(ContainerInterface::class);
-        $container->shouldReceive('get')->with(JobExecutorCoroutine::class)->andReturn($this->coroutineExecutor);
-        $container->shouldReceive('get')->with(JobExecutorProcess::class)->andReturn($this->processExecutor);
-        $container->shouldReceive('get')->with(ScriptExecutor::class)->andReturn($this->scriptExecutor);
-
         return new ExecutorResolver(
-            $this->config,
-            $env ?? new RuntimeEnvironment(null),
             $this->registry,
             $this->store,
-            $container,
+            $this->coroutineExecutor,
+            $this->processExecutor,
+            $this->scriptExecutor,
         );
     }
 }
