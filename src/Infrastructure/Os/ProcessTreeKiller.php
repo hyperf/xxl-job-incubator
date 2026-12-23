@@ -122,6 +122,12 @@ class ProcessTreeKiller
         $pid = $process->getPid();
         // 失败/超时回收也要按进程树终止，避免只杀父进程后后台孙进程被 init 接管继续运行
         if (is_int($pid) && $pid > 0 && $this->killProcessTree($process, $pid)) {
+            try {
+                // 回收子进程并刷新 Symfony 进程状态，避免 kill 返回后 isRunning() 仍短暂为 true
+                $process->wait();
+            } catch (ProcessSignaledException) {
+                // SIGKILL 终止后 wait 抛出信号异常属于预期结果
+            }
             return;
         }
         if ($process->isRunning()) {
