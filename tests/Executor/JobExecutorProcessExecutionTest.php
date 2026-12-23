@@ -279,6 +279,43 @@ class JobExecutorProcessExecutionTest extends TestCase
         self::assertFileDoesNotExist($this->store->getFilePath(1));
     }
 
+    public function testKillDuringLocalStartupWindowWithoutMessageStillCallbacks(): void
+    {
+        $this->config->setStartCommand([PHP_BINARY, '-r', 'sleep(30);']);
+        $this->callbackReporter->shouldReceive('failSafely')
+            ->once()
+            ->with(m::type(RunRequest::class), CallbackMessage::STOP_BY_ADMIN);
+
+        $slowStore = new class(new RuntimePaths($this->config), new ProcessInspector()) extends JobRunInfoStore {
+            public function put(RunRequest $request, string $executorType, ?int $pid = null): string
+            {
+                $path = parent::put($request, $executorType, $pid);
+                Coroutine::sleep(0.1);
+                return $path;
+            }
+        };
+        $executor = new JobExecutorProcess(
+            m::mock(ContainerInterface::class),
+            $this->stdoutLogger,
+            $this->callbackReporter,
+            $this->jobExecutorLogger,
+            $this->config,
+            m::mock(JobEventDispatcher::class),
+            $this->registry,
+            $slowStore,
+            new ProcessTreeKiller(new ProcessInspector(), new RuntimeEnvironment(null)),
+        );
+        $request = $this->createRunRequest();
+        $this->registry->put($request);
+
+        $executor->executeCommand($request);
+        Coroutine::sleep(0.02);
+
+        self::assertTrue($executor->kill(1, 100));
+        $this->waitForCompletion();
+        self::assertFileDoesNotExist($this->store->getFilePath(1));
+    }
+
     public function testRemoteKillWaitsForPidDuringStartupWindow(): void
     {
         if (! is_dir('/proc')) {

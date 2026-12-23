@@ -14,6 +14,7 @@ namespace Hyperf\XxlJob\Executor;
 
 use Hyperf\Contract\StdoutLoggerInterface;
 use Hyperf\Coroutine\Coroutine;
+use Hyperf\XxlJob\Api\CallbackMessage;
 use Hyperf\XxlJob\Api\CallbackReporter;
 use Hyperf\XxlJob\Config;
 use Hyperf\XxlJob\Context\JobContext;
@@ -109,11 +110,10 @@ class ScriptExecutor extends AbstractJobExecutor
                 $latestRun = $this->runningJobRegistry->get($jobId);
                 if ($latestRun === null || $latestRun->request->getLogId() !== $logId) {
                     $this->runInfoStore->remove($jobId, $logId);
-                    if ($msg !== '') {
-                        JobContext::setJobLogId($logId);
-                        $this->jobExecutorLogger->warning($msg);
-                        $this->callbackReporter->failSafely($runRequest, $msg);
-                    }
+                    $cancelMessage = $msg !== '' ? $msg : CallbackMessage::STOP_BY_ADMIN;
+                    JobContext::setJobLogId($logId);
+                    $this->jobExecutorLogger->warning($cancelMessage);
+                    $this->callbackReporter->failSafely($runRequest, $cancelMessage);
                     return true;
                 }
                 Coroutine::sleep(0.01);

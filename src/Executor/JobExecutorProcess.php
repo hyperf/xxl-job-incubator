@@ -112,13 +112,12 @@ class JobExecutorProcess extends AbstractJobExecutor
             while (! $jobRun->process instanceof Process && microtime(true) < $deadline) {
                 $latestRun = $this->runningJobRegistry->get($jobId);
                 if ($latestRun === null || $latestRun->request->getLogId() !== $logId) {
-                    // 启动协程已在 start 前看到取消标记并退出，或短任务已收尾
+                    // 启动协程已在 start 前看到取消标记并退出，或短任务已收尾；未指定文案也必须补发回调
                     $this->runInfoStore->remove($jobId, $logId);
-                    if ($msg !== '') {
-                        JobContext::setJobLogId($logId);
-                        $this->jobExecutorLogger->warning($msg);
-                        $this->callbackReporter->failSafely($runRequest, $msg);
-                    }
+                    $cancelMessage = $msg !== '' ? $msg : CallbackMessage::STOP_BY_ADMIN;
+                    JobContext::setJobLogId($logId);
+                    $this->jobExecutorLogger->warning($cancelMessage);
+                    $this->callbackReporter->failSafely($runRequest, $cancelMessage);
                     return true;
                 }
                 Coroutine::sleep(0.01);

@@ -206,6 +206,41 @@ class ScriptExecutorTest extends TestCase
         self::assertFileDoesNotExist($this->store->getFilePath(1));
     }
 
+    public function testKillDuringStartupWindowWithoutMessageStillCallbacks(): void
+    {
+        $script = $this->directory . '/delayed.sh';
+        file_put_contents($script, 'sleep 30');
+        $reporter = m::mock(CallbackReporter::class);
+        $reporter->shouldNotReceive('success');
+        $reporter->shouldReceive('failSafely')
+            ->once()
+            ->with(m::type(RunRequest::class), CallbackMessage::STOP_BY_ADMIN);
+
+        $store = new class(new RuntimePaths($this->config), new ProcessInspector()) extends JobRunInfoStore {
+            public function put(RunRequest $request, string $executorType, ?int $pid = null): string
+            {
+                $path = parent::put($request, $executorType, $pid);
+                Coroutine::sleep(0.1);
+                return $path;
+            }
+        };
+        $executor = $this->createExecutor($reporter, $store);
+        $request = RunRequest::create(['jobId' => 1, 'logId' => 104, 'logDateTime' => 123456, 'glueType' => 'GLUE_SHELL']);
+        $this->registry->put($request);
+
+        $executor->runCommand($request, ['bash', $script]);
+        Coroutine::sleep(0.02);
+
+        self::assertTrue($executor->kill(1, 104));
+
+        $deadline = microtime(true) + 5;
+        while ($this->registry->has(1) && microtime(true) < $deadline) {
+            Coroutine::sleep(0.01);
+        }
+        self::assertFalse($this->registry->has(1));
+        self::assertFileDoesNotExist($this->store->getFilePath(1));
+    }
+
     private function createExecutor(CallbackReporter $reporter, ?JobRunInfoStore $store = null): ScriptExecutor
     {
         $events = m::mock(JobEventDispatcher::class);
